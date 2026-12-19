@@ -108,7 +108,7 @@ export default function FacultyWorkloadPoliciesPage() {
     } catch { setMessage('Unable to load request history.'); }
   }
 
-  return <AdminLayout><Header title="Faculty Workload Approvals"/><main className="space-y-5 p-5 sm:p-8">
+  return <AdminLayout><Header title="Faculty Workload Approvals"/><main className="space-y-5 p-3 sm:p-5 md:p-8">
     <div><h1 className="text-2xl font-semibold">Faculty workload exceptions</h1>
       <p className="mt-1 text-sm text-slate-600">Default: 300 teaching minutes/day. Approved exceptions are limited to the selected draft version and weekday; the 180-minute uninterrupted cap is never overridden.</p></div>
     {message && <p role="status" className="rounded-md bg-slate-50 p-3 text-sm text-slate-700">{message}</p>}

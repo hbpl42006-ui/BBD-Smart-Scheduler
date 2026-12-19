@@ -304,7 +304,7 @@ export default function Page() {
 
   return <AdminLayout>
     <Header title="Faculty Arrangements" />
-    <main className="space-y-5 p-5 sm:p-8">
+    <main className="space-y-5 p-3 sm:p-5 md:p-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Faculty Arrangements</h1>
         {facultyUser && <button className="rounded bg-slate-900 px-4 py-2 text-white hover:bg-slate-800" onClick={() => void openSelfCreate()}>Arrange My Class</button>}

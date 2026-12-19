@@ -122,7 +122,7 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-[#f7f9fc] text-foreground;
+    @apply bg-[#f7f9fc] text-foreground overflow-x-hidden;
     font-family: Arial, Helvetica, sans-serif;
   }
   html {
@@ -375,4 +375,16 @@
   body:has(.faculty-entry-cell) .hidden.overflow-x-auto { display: block !important; }
   body:has(.faculty-entry-cell) .md\:hidden { display: none !important; }
   body:has(.faculty-entry-cell) .min-w-\[900px\] { min-width: 0 !important; }
+}
+
+/* ── Responsive: phone / tablet ── */
+@media (max-width: 639px) {
+  .official-sheet { min-width: 0; padding: 4px; }
+  .workload-table { font-size: 9px; }
+  .workload-table td { height: 64px; }
+  .workload-identity { grid-template-columns: 1fr; }
+  .workload-summary > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .section-timetable-cell { min-width: 100px; }
+  .faculty-entry-cell { min-height: 70px; padding: 5px; font-size: 10px; }
+  .faculty-empty-cell { min-height: 48px; font-size: 10px; }
 }

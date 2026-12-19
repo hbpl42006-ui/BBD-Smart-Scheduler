@@ -95,7 +95,7 @@ export default function AcademicReconciliationPage(){
   };
   const showPreview=async(planId:string)=>{try{const result=await apiClient.post(`/academic-reconciliation/requirements/${planId}/preview/`,{});setPreview(result.data as Record<string,unknown>);}catch{setMessage('Unable to calculate proposal impact.');}};
 
-  return <AdminLayout><Header title="Academic Reconciliation"/><main className="mx-auto max-w-7xl space-y-5 p-5 sm:p-8">
+  return <AdminLayout><Header title="Academic Reconciliation"/><main className="mx-auto max-w-7xl space-y-5 p-3 sm:p-5 md:p-8">
     <div><h1 className="text-2xl font-semibold">Version-scoped academic reconciliation</h1><p className="mt-1 text-sm text-slate-600">Review source mappings and academic requirement proposals without editing global CourseOffering records.</p></div>
     <div className="rounded border border-amber-300 bg-amber-50 p-4 text-sm font-medium text-amber-950">Approved changes affect only this timetable version. Global CourseOffering records and published timetable versions remain unchanged.</div>
     {isAdmin&&<AcademicDecisionCenter versionId={versionId}/>}

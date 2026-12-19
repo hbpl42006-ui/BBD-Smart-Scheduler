@@ -93,7 +93,7 @@ export function RoomCrudPage() {
     }
   };
 
-  return <AdminLayout><Header title="Rooms & Labs"/><main className="mx-auto w-full max-w-[1500px] space-y-4 p-5 sm:p-8">
+  return <AdminLayout><Header title="Rooms & Labs"/><main className="mx-auto w-full max-w-[1500px] space-y-4 p-3 sm:p-5 md:p-8">
     <PageHeader title="Rooms & Labs" description="Manage teaching spaces, year eligibility, and exclusive program reservations." hideDefaultExport extraAction={<ImportExportActions kind="rooms" endpoint="rooms" canImport={canImport(role)} onComplete={() => void load()}/>}/>
     <div className="flex flex-wrap gap-2">{canCreate(role) && <Button onClick={() => { setEditing(null); setForm(emptyRoom); setOpen(true); }}>Add Room</Button>}</div>
     {error && !open && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}

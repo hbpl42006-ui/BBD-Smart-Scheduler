@@ -37,7 +37,7 @@ export default function Page() {
 
   return <AdminLayout>
     <Header title="Time Slots" />
-    <main className="mx-auto w-full max-w-[1500px] p-5 sm:p-8">
+    <main className="mx-auto w-full max-w-[1500px] p-3 sm:p-5 md:p-8">
       <PageHeader title="Time Slots" description="Define configured teaching periods." extraAction={<ImportExportActions kind="time-slots" canImport={canImport(role)} onComplete={refresh} />} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Input className="max-w-sm" placeholder="Search time slots" value={search} onChange={(event) => setSearch(event.target.value)} />

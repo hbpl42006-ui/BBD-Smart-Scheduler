@@ -55,7 +55,7 @@ export default function Page() {
 
   return <AdminLayout>
     <Header title="Faculty" />
-    <main className="mx-auto w-full max-w-[1500px] p-5 sm:p-8">
+    <main className="mx-auto w-full max-w-[1500px] p-3 sm:p-5 md:p-8">
       <PageHeader title="Faculty" description="Manage faculty profiles and optional login accounts." hideDefaultExport extraAction={<ImportExportActions kind="faculty" endpoint="faculty" canImport={importable} onComplete={load} params={{ search: search || undefined, status }} />} />
       <div className="mb-4 flex flex-wrap gap-2">
         <Input className="max-w-sm" placeholder="Search name, code, initials or email" value={search} onChange={(event) => setSearch(event.target.value)} />

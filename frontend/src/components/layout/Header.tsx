@@ -27,6 +27,7 @@ export function Header({ title }: { title: string }) {
       <SidebarTrigger />
       <div className="flex-1"><p className="text-xs text-slate-400">Academic Management /</p><h1 className="text-base font-semibold text-slate-900">{title}</h1></div>
       <Link href="/notifications" className="relative rounded-md p-2 text-slate-500 hover:bg-slate-100" aria-label="Notifications"><Bell className="h-5 w-5" />{unread>0&&<span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-blue-600 px-1 text-center text-[10px] leading-4 text-white">{unread>99?'99+':unread}</span>}</Link>
+      <button onClick={logout} title="Sign out" className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700 sm:hidden">{initials}</button>
       <button onClick={logout} title="Sign out" className="hidden items-center gap-2 border-l pl-4 text-left sm:flex"><div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">{initials}</div><div><p className="text-sm font-medium">{user ? displayName : 'Loading...'}</p><p className="text-xs text-slate-400">{user?.role ?? user?.email ?? ''}</p></div><ChevronDown className="h-4 w-4 text-slate-400" /></button>
     </header>
   );

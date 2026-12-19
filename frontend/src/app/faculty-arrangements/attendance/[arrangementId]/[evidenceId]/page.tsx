@@ -32,7 +32,7 @@ export default function ArrangementAttendanceEvidencePage() {
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [params.arrangementId, params.evidenceId]);
 
-  return <AdminLayout><Header title="Arrangement Attendance" /><main className="space-y-4 p-5 sm:p-8">
+  return <AdminLayout><Header title="Arrangement Attendance" /><main className="space-y-4 p-3 sm:p-5 md:p-8">
     <div className="flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-semibold">Attendance Evidence</h1><div className="flex gap-2"><Link href="/dashboard"><Button variant="outline">Back to Dashboard</Button></Link>{fileUrl && <a href={fileUrl} download><Button>Download</Button></a>}</div></div>
     <Card><CardHeader><CardTitle>Uploaded attendance</CardTitle></CardHeader><CardContent>
       {loading ? <p>Loading attendance evidence...</p> : error ? <p role="alert" className="text-sm text-red-700">{error}</p> : mimeType.startsWith('image/')

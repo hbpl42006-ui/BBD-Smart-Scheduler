@@ -48,7 +48,7 @@ export function CrudPage({ title, description, endpoint, fields, columns = field
   };
   const optionLabel = (option: Entity, field: Field) => field.relation?.display?.map(key => String(option[key] ?? '')).filter(Boolean).join(' \u2014 ') || String(option[field.relation?.label ?? 'name'] ?? option.name ?? option.code ?? option.id);
   const hasImportExport = ['sections', 'course-offerings'].includes(endpoint);
-  return <AdminLayout><Header title={title}/><main className="mx-auto w-full max-w-[1500px] p-5 sm:p-8"><PageHeader title={title} description={description} extraAction={hasImportExport ? <ImportExportActions kind={endpoint} endpoint={endpoint} canImport={canImport(role)} onComplete={load} params={{ search: search || undefined }} /> : undefined}/>
+  return <AdminLayout><Header title={title}/><main className="mx-auto w-full max-w-[1500px] p-3 sm:p-5 md:p-8"><PageHeader title={title} description={description} extraAction={hasImportExport ? <ImportExportActions kind={endpoint} endpoint={endpoint} canImport={canImport(role)} onComplete={load} params={{ search: search || undefined }} /> : undefined}/>
     <div className="mb-4 flex flex-wrap gap-2"><div className="relative max-w-sm flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-slate-400"/><Input className="pl-8" placeholder="Search" value={search} onChange={event => setSearch(event.target.value)}/></div>
       {writable && <Button onClick={() => { setEditing(null); setForm({}); setRelationSearch({}); setError(''); setDialogOpen(true); }}><Plus className="mr-2 h-4 w-4"/>Add</Button>}
     </div>

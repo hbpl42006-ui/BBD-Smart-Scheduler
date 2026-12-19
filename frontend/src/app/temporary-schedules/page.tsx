@@ -119,7 +119,7 @@ export default function TemporarySchedulesPage() {
   const deletePlan=()=>run(async()=>{await apiClient.delete(`/temporary-schedules/${plan?.id}/`);setPlan(null);setImpact(null);await load();});
   const newPlan=()=>{setPlan(null);setImpact(null);setTitle('');setType('TRAINING');setNotes('');setStart('');setEnd('');setPriority(0);setVersion('');setSelectedSections([]);setPatterns([emptyPattern()]);setRoomAssignment('LATER');setRoom('');setTrainerIds([]);setTrainerName('');};
 
-  return <AdminLayout><Header title="Temporary / Special Schedules"/><main className="mx-auto w-full max-w-6xl space-y-6 p-5 sm:p-8">
+  return <AdminLayout><Header title="Temporary / Special Schedules"/><main className="mx-auto w-full max-w-6xl space-y-6 p-3 sm:p-5 md:p-8">
     <div><h1 className="text-2xl font-semibold">Temporary / Special Schedules</h1><p className="text-sm text-slate-500">Create date-bounded events on a published timetable. Regular classes return automatically after the plan ends.</p></div>
     {error&&<p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <section className="rounded-xl border bg-white p-5"><div className="flex justify-between"><h2 className="font-semibold">Plans</h2><button className="rounded border px-3 py-1 text-sm" onClick={newPlan}>New plan</button></div>

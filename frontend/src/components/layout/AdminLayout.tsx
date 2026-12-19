@@ -14,7 +14,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
     <SidebarProvider>
       <div className="flex h-screen overflow-hidden bg-zinc-50 w-full">
         <AppSidebar />
-        <main className="flex-1 flex flex-col h-screen overflow-y-auto w-full">
+        <main className="flex-1 flex flex-col h-screen overflow-y-auto overflow-x-hidden w-full min-w-0">
           {children}
         </main>
       </div>

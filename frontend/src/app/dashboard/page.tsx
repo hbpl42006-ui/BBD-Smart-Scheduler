@@ -33,9 +33,9 @@ export default function DashboardPage() {
     ['Course offerings', counts.course_offerings ?? 0, CheckCircle2],
   ];
 
-  return <AdminLayout><Header title="Dashboard" /><main className="p-5 sm:p-8">
-    <h2 className="mb-2 text-3xl font-semibold">Academic operations at a glance</h2>
-    <p className="mb-8 text-sm text-slate-500">Live data from the scheduling service.</p>
+  return <AdminLayout><Header title="Dashboard" /><main className="p-3 sm:p-5 md:p-8">
+    <h2 className="mb-2 text-xl sm:text-2xl md:text-3xl font-semibold">Academic operations at a glance</h2>
+    <p className="mb-4 sm:mb-8 text-sm text-slate-500">Live data from the scheduling service.</p>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{metrics.map(([label, value, Icon]) => <Card key={label}><CardContent className="p-5"><div className="flex items-center justify-between"><p className="text-xs uppercase text-slate-500">{label}</p><Icon className="h-5 w-5 text-blue-700" /></div><p className="mt-4 text-lg font-semibold">{value}</p></CardContent></Card>)}</div>
     <div className="mt-6 grid gap-6 xl:grid-cols-2">
       <Card><CardHeader><CardTitle>Current academic setup</CardTitle></CardHeader><CardContent className="grid grid-cols-2 gap-3">{[['sections', 'Sections'], ['faculty', 'Faculty'], ['rooms', 'Rooms'], ['courses', 'Courses']].map(([key, label]) => <div key={key} className="rounded border p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-2 font-medium">{counts[key] ?? 0}</p></div>)}</CardContent></Card>

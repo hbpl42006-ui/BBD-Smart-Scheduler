@@ -28,6 +28,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from '@/components/ui/sidebar';
 
 const navItems = [
@@ -61,6 +62,8 @@ const navItems = [
 
 export function AppSidebar() {
   const pathname = usePathname();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const closeMobile = () => { if (isMobile) setOpenMobile(false); };
   const [role, setRole] = React.useState<Role>();
   React.useEffect(() => { me().then(user => setRole(user.role as Role)).catch(() => setRole(undefined)); }, []);
   const visibleItems = navItems.filter(item => (item.url !== '/my-timetable' && item.url !== '/my-workload' || role === 'FACULTY') && (item.url !== '/faculty-workload' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (item.url !== '/faculty-workload-policies' || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/section-timetables' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (item.url !== '/temporary-schedules' || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/approvals' || canReviewTimetables(role)) && (item.url !== '/academic-reconciliation' || ['SUPER_ADMIN','ACADEMIC_ADMIN'].includes(role ?? '')) && (item.url !== '/system/data-reset' || role === 'SUPER_ADMIN'));
@@ -82,7 +85,7 @@ export function AppSidebar() {
                 <SidebarMenuItem key={item.title}>
                   {(index===0 || visibleItems[index-1].group!==item.group) && <SidebarGroupLabel className="mt-3 px-2 text-[10px] uppercase tracking-widest text-slate-400">{item.group}</SidebarGroupLabel>}
                   <SidebarMenuButton isActive={pathname === item.url || !!(item.items && pathname.startsWith(item.url))}>
-                    <Link href={item.url} className="flex w-full items-center gap-2">
+                    <Link href={item.url} onClick={closeMobile} className="flex w-full items-center gap-2">
                       <item.icon className="h-4 w-4" />
                       <span>{item.title}</span>
                     </Link>
@@ -92,7 +95,7 @@ export function AppSidebar() {
                       {item.items.map((subItem) => (
                         <SidebarMenuItem key={subItem.title}>
                           <SidebarMenuButton isActive={pathname === subItem.url}>
-                            <Link href={subItem.url} className="flex w-full items-center">
+                            <Link href={subItem.url} onClick={closeMobile} className="flex w-full items-center">
                               <span>{subItem.title}</span>
                             </Link>
                           </SidebarMenuButton>
