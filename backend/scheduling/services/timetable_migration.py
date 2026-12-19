@@ -266,9 +266,10 @@ def export_package(version_ids, include_lineage=True, using='default'):
     selected_ids = {str(v.pk) for v in versions}
     output_versions = []
     for version in versions:
+        previous_version_id = str(version.previous_version_id) if version.previous_version_id else None
         if version.status != TimetableVersion.Status.DRAFT:
             raise ValueError(f'{version.pk} is {version.status}; only draft versions can be exported.')
-        if version.previous_version_id and version.previous_version_id not in selected_ids and not include_lineage:
+        if previous_version_id and previous_version_id not in selected_ids and not include_lineage:
             raise ValueError(f'{version.pk} has an external predecessor; lineage snapshot is required.')
         entries = list(version.entries.order_by('id'))
         entry_rows = []
@@ -300,7 +301,7 @@ def export_package(version_ids, include_lineage=True, using='default'):
             },
         }
         row['source_validation'] = _validation_summary(version, expected_rows=len(entry_rows))
-        if version.previous_version_id and version.previous_version_id not in selected_ids:
+        if previous_version_id and previous_version_id not in selected_ids:
             predecessor = TimetableVersion.objects.using(using).select_related('timetable').get(pk=version.previous_version_id)
             predecessor_fingerprint = version_semantic_fingerprint(predecessor)
             row['external_predecessor'] = {

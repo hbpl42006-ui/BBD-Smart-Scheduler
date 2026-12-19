@@ -7,6 +7,7 @@ LAB_ROOM_TYPES = frozenset({
     'SUSTAINABLE_CHEMICAL_SCIENCES_LAB',
     'QUANTUM_PHYSICS_ADVANCED_FUNCTIONAL_MATERIALS_LAB',
 })
+CLASSROOM_OR_COMPUTER_LAB_REQUIREMENT = 'CLASSROOM_OR_COMPUTER_LAB'
 
 
 def normalize_room_type_requirement(value):
@@ -22,6 +23,11 @@ def normalize_room_type_requirement(value):
     token = ''.join(character for character in text.upper() if character.isalnum())
     if token == 'PRACTICAL':
         return ''
+    if token in {
+        'CLASSROOMORCOMPUTERLAB',
+        'CLASSROOMCOMPUTERLAB',
+    }:
+        return CLASSROOM_OR_COMPUTER_LAB_REQUIREMENT
     from rooms.models import Room
     for code, label in Room.RoomType.choices:
         if token in {
@@ -33,12 +39,14 @@ def normalize_room_type_requirement(value):
 
 
 def room_satisfies_requirement(room, requirement):
-    """Match a physical room against a specific type or generic LAB category."""
+    """Match a physical room against an explicit room type/category policy."""
     normalized = normalize_room_type_requirement(requirement)
     if not normalized:
         return True
     if normalized == 'LAB':
         return room.room_type in LAB_ROOM_TYPES
+    if normalized == CLASSROOM_OR_COMPUTER_LAB_REQUIREMENT:
+        return room.room_type in {'CLASSROOM', 'COMPUTER_LAB'}
     return room.room_type == normalized
 
 

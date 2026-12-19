@@ -23,6 +23,11 @@ node_modules/
 /frontend/.next/
 # Local database
 *.sqlite3
+*.sqlite3.backup_*
+# Source Excel files
+/frontend/*.xlsx
+# Generated artifacts
+/artifacts/
 # Nested Git backup
 /frontend/.git-backup/
 # OS

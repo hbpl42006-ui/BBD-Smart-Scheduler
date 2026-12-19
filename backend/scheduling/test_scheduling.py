@@ -12,7 +12,7 @@ from academics.models import AcademicSession,Semester,Section,Course,CourseOffer
 from faculty.models import Faculty,FacultyAvailability,FacultyArrangement,CourseOfferingFaculty
 from rooms.models import Room,RoomAvailability
 from common.models import TimeSlotTemplate,TimeSlot
-from scheduling.models import Timetable,TimetableVersion,ScheduleEntry,ScheduleEntryFaculty
+from scheduling.models import Timetable,TimetableVersion,ScheduleEntry,ScheduleEntryFaculty,TimetableSourceReservation
 from audit.models import AuditEvent
 from scheduling.solver.engine import Requirement,FacultyAssignment,resolve_slots,build_requirements,build_candidates,fixed_conflicts
 from scheduling.solver.engine import normalize_session_pattern
@@ -54,6 +54,61 @@ def test_validate_entry_does_not_persist(client,data):
     r=client.post(f"/api/versions/{data['version'].pk}/validate-entry/",payload(data),format='json');assert r.data['valid'] is True;assert not ScheduleEntry.objects.exists()
 def test_full_validation_completion(client,data):
     r=client.post(f"/api/versions/{data['version'].pk}/validate/",{},format='json');assert r.status_code==200;assert r.data['course_completion'][0]['remaining']==3
+
+def test_lib_reservation_rejects_manual_add_and_preserves_provenance(client,data):
+    reservation=TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=0,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='CS-1A',source_cell='C7',
+        source_anchor_cell='C7',source_value='LIB',source_period_span=1,created_by=data['admin'])
+    response=client.post(f"/api/versions/{data['version'].pk}/entries/",payload(data),format='json')
+    assert response.status_code==400
+    issue=next(x for x in response.data['conflicts'] if x.get('code')=='RESERVED_LIB_SLOT_OCCUPIED')
+    assert issue['source']['worksheet']=='CS-1A' and issue['source']['cell']=='C7'
+    assert not ScheduleEntry.objects.filter(version=data['version']).exists()
+    assert TimetableSourceReservation.objects.filter(pk=reservation.pk).exists()
+
+def test_lib_reservation_validation_reports_existing_entry(client,data):
+    TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=0,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='CS-1A',source_cell='C7',source_anchor_cell='C7')
+    entry=_entry(data['version'],data)
+    result=client.post(f"/api/versions/{data['version'].pk}/validate/",{},format='json')
+    issue=next(x for x in result.data['conflicts'] if x.get('code')=='RESERVED_LIB_SLOT_OCCUPIED')
+    assert issue['entry_id']==str(entry.pk)
+
+def test_lib_reservations_are_version_scoped(client,data):
+    other=TimetableVersion.objects.create(timetable=data['timetable'],version_no=2,created_by=data['admin'])
+    TimetableSourceReservation.objects.create(version=other,section=data['section'],weekday=0,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='CS-1A',source_cell='C7',source_anchor_cell='C7')
+    assert client.post(f"/api/versions/{data['version'].pk}/validate-entry/",payload(data),format='json').data['valid']
+    blocked=client.post(f"/api/versions/{other.pk}/validate-entry/",payload(data),format='json')
+    assert any(x.get('code')=='RESERVED_LIB_SLOT_OCCUPIED' for x in blocked.data['conflicts'])
+
+def test_lib_reservation_database_prevents_duplicates(data):
+    values={'version':data['version'],'section':data['section'],'weekday':0,'time_slot':data['slots'][0],
+        'original_workbook':'official.xlsx','worksheet':'CS-1A','source_cell':'C7','source_anchor_cell':'C7'}
+    TimetableSourceReservation.objects.create(**values)
+    from django.db import IntegrityError,transaction
+    with pytest.raises(IntegrityError),transaction.atomic():
+        TimetableSourceReservation.objects.create(**values)
+
+def test_cloning_timetable_version_copies_source_reservations(client,data):
+    TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=2,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='A',source_cell='C9',
+        source_anchor_cell='C9',audit_metadata={'source':'official'})
+    response=client.post(f"/api/timetables/{data['timetable'].pk}/versions/",
+                         {'source_version':str(data['version'].pk)},format='json')
+    assert response.status_code==201
+    copied=TimetableSourceReservation.objects.get(version_id=response.data['id'])
+    assert copied.section_id==data['section'].pk and copied.time_slot_id==data['slots'][0].pk
+    assert copied.source_cell=='C9' and copied.audit_metadata['cloned_from_version']==str(data['version'].pk)
+
+def test_source_reservation_commit_rejects_published_version(data):
+    from scheduling.services.lib_reservation_import import commit_lib_reservations
+    published=data['version'];published.status='PUBLISHED';published.save(update_fields=['status'])
+    preview={'issues':[],'version_id':str(published.pk),'_insert_rows':[],
+        'workbook':'official.xlsx','workbook_sha256':'test'}
+    with pytest.raises(ValueError,match='DRAFT'):
+        commit_lib_reservations(published,preview,data['admin'],'approved for draft only')
+    assert not TimetableSourceReservation.objects.filter(version=published).exists()
 
 def test_validation_course_completion_excludes_inactive_offerings(client,data):
     active=validate_version(data['version'])

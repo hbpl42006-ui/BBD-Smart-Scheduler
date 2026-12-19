@@ -1,7 +1,7 @@
 from collections import defaultdict
 from scheduling.models import ScheduleEntry
 from common.models import TimeSlot
-from faculty.models import FacultyAvailability
+from faculty.models import Faculty, FacultyAvailability
 from rooms.models import Room, RoomAvailability
 from academics.models import CourseOffering, Section
 from scheduling.weekdays import WORKING_DAYS, WEEKEND_ERROR_CODE, WEEKDAY_NAMES
@@ -25,13 +25,39 @@ def _delivery_room_error(delivery_mode, expected_delivery, room):
 
 def validate_entry(version, data, exclude=None):
     conflicts=[]; weekday=int(data['weekday'])
+    if str(data.get('entry_type') or '').strip().upper() == 'LIBRARY':
+        return [{'type':'NON_TEACHING_SOURCE_ANNOTATION','code':'NON_TEACHING_SOURCE_ANNOTATION',
+                 'severity':'ERROR','message':'LIB is a source-only free-period annotation and cannot be scheduled.'}]
     if weekday not in WORKING_DAYS:
         return [{'type':WEEKEND_ERROR_CODE,'code':WEEKEND_ERROR_CODE,'severity':'ERROR','weekday':weekday,'message':'Classes can only be scheduled Monday through Friday.'}]
     start=TimeSlot.objects.get(pk=data['start_slot']); slots=list(TimeSlot.objects.filter(template=start.template,order__gte=start.order).order_by('order')[:int(data.get('block_length',1))]); ids={x.pk for x in slots}
     if len(slots)<int(data.get('block_length',1)): conflicts.append({'type':'INVALID_BLOCK','severity':'ERROR','message':'Block exceeds the configured time slots.','slots':[str(x.pk) for x in slots]})
     if any(x.is_break for x in slots): conflicts.append({'type':'BREAK_OVERLAP','severity':'ERROR','message':'Block crosses a break.','slots':[str(x.pk) for x in slots]})
+    if any(slots[index].end_time != slots[index + 1].start_time for index in range(len(slots) - 1)):
+        conflicts.append({'type':'INVALID_BLOCK_GAP','code':'INVALID_BLOCK_GAP','severity':'ERROR','message':'A multi-period class must occupy one continuous wall-clock interval; a time gap cannot be hidden inside the block.'})
+    if slots and data.get('section'):
+        from scheduling.services.source_reservations import conflicts_for_entry
+        conflicts.extend(conflicts_for_entry(version, data['section'], weekday,
+                                             [slot.pk for slot in slots], entry_id=exclude))
     room_id=data.get('room'); room=Room.objects.filter(pk=room_id).first() if room_id else None
     offering=CourseOffering.objects.select_related('course').filter(pk=data.get('course_offering')).first()
+    if offering:
+        from academics.versioned_requirements import annotate_effective_requirements
+        annotate_effective_requirements(version,[offering])
+        if offering.effective_excluded:
+            conflicts.append({'type':'EXCLUDED_OFFERING_FOR_VERSION','code':'EXCLUDED_OFFERING_FOR_VERSION','severity':'ERROR','course_offering_id':str(offering.pk),'message':'This CourseOffering is excluded from requirements for this timetable version.'})
+    if (offering and (data.get('entry_type') or offering.effective_activity_type)=='PRACTICAL'
+            and int(data.get('block_length',1))!=offering.effective_required_block_size
+            and not (offering.allow_remainder_period and 0<int(data.get('block_length',1))<offering.effective_required_block_size)):
+        conflicts.append({'type':'PRACTICAL_BLOCK_INVALID','code':'PRACTICAL_BLOCK_INVALID','severity':'ERROR',
+                          'required_block_size':offering.effective_required_block_size,
+                          'actual_block_size':int(data.get('block_length',1)),
+                          'message':f'This practical requires a {offering.required_block_size}-period block; do not split or shorten it without an explicitly permitted remainder.'})
+    if (data.get('entry_type') or (offering.default_class_type if offering else None))=='PRACTICAL':
+        from faculty.workload import MAX_CONSECUTIVE_TEACHING_MINUTES, slot_duration_minutes
+        block_minutes=sum(slot_duration_minutes(slot) for slot in slots if not slot.is_break)
+        if block_minutes>MAX_CONSECUTIVE_TEACHING_MINUTES:
+            conflicts.append({'type':'PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','code':'PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','severity':'ERROR','entry_id':None,'required_block_size':offering.required_block_size if offering else None,'actual_block_size':int(data.get('block_length',1)),'block_minutes':block_minutes,'limit_minutes':MAX_CONSECUTIVE_TEACHING_MINUTES,'message':'This practical block exceeds the 3-hour uninterrupted teaching limit; use only an explicitly approved split-session pattern.'})
     section=Section.objects.select_related('program','semester__session').prefetch_related('period_delivery_policies').filter(pk=data.get('section')).first()
     from academics.weekly_off import get_section_weekly_off_policy
     weekly_off_policy=get_section_weekly_off_policy(section,version.timetable.academic_session,version.timetable.semester)
@@ -60,6 +86,8 @@ def validate_entry(version, data, exclude=None):
         for slot in slots:
             av=FacultyAvailability.objects.filter(faculty_id=faculty_id,weekday=weekday,time_slot=slot).first()
             if av and not av.is_available: conflicts.append({'type':'FACULTY_UNAVAILABLE','severity':'ERROR','message':'Faculty is unavailable.','faculty_id':str(faculty_id),'weekday':weekday,'time_slot':str(slot.pk)})
+    # Faculty volume is not a validation constraint. Availability and overlap
+    # are checked below for every occupied slot.
     if room:
         for slot in slots:
             av=RoomAvailability.objects.filter(room=room,weekday=weekday,time_slot=slot).first()
@@ -73,16 +101,61 @@ def validate_entry(version, data, exclude=None):
             assigned={str(x) for x in entry.faculty_assignments.values_list('faculty_id',flat=True)}
             overlap=assigned & {str(x) for x in data.get('faculty_ids',[])}
             for faculty_id in overlap: conflicts.append({'type':'FACULTY_CLASH','severity':'ERROR','message':'Faculty is already assigned in this period.','faculty_id':faculty_id,'conflicting_entry_id':str(entry.pk),'weekday':weekday,'slots':[str(x) for x in ids & occupied]})
+    from faculty.workload import faculty_load_from_slots, workload_limits_by_version, effective_workload_limits
+    proposed_faculty_ids={str(value) for value in data.get('faculty_ids',[]) if value}
+    effective_limits=workload_limits_by_version(proposed_faculty_ids, version)
+    day_slots=defaultdict(dict)
+    existing_entries=existing.filter(faculty_assignments__faculty_id__in=proposed_faculty_ids).distinct().select_related('start_slot__template').prefetch_related('faculty_assignments')
+    calendar_cache={}
+    for entry in existing_entries:
+        calendar=calendar_cache.setdefault(entry.start_slot.template_id,list(entry.start_slot.template.slots.order_by('order')))
+        position=next((index for index,slot in enumerate(calendar) if slot.pk==entry.start_slot_id),-1)
+        for slot in calendar[position:position+entry.block_length] if position>=0 else []:
+            for assignment in entry.faculty_assignments.all():
+                if str(assignment.faculty_id) in proposed_faculty_ids:
+                    day_slots[str(assignment.faculty_id)][str(slot.pk)]=slot
+    for faculty_id in proposed_faculty_ids:
+        for slot in slots:
+            day_slots[faculty_id][str(slot.pk)]=slot
+        daily_limit,consecutive_limit=effective_workload_limits(effective_limits, faculty_id, weekday)
+        metrics=faculty_load_from_slots(day_slots[faculty_id].values())
+        if metrics['daily_minutes']>daily_limit:
+            code='DAILY_WORKLOAD_LIMIT_EXCEEDED' if daily_limit>300 else 'DAILY_WORKLOAD_OVERRIDE_REQUIRED'
+            conflicts.append({'type':code,'code':code,'severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit,'message':f"Faculty has {metrics['daily_minutes']} teaching minutes on {WEEKDAY_NAMES[weekday]}; the effective maximum is {daily_limit} minutes."})
+        if metrics['longest_consecutive_minutes']>consecutive_limit:
+            conflicts.append({'type':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','code':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'consecutive_minutes':metrics['longest_consecutive_minutes'],'limit_minutes':consecutive_limit,'message':f"Faculty has {metrics['longest_consecutive_minutes']} consecutive teaching minutes; the maximum is {consecutive_limit} minutes."})
     return conflicts
-def validate_version(version):
+def validate_version(version, room_overrides=None):
     entries=list(version.entries.select_related('section','section__program','section__semester__session','course_offering','course_offering__course','room','room__reserved_program','start_slot','start_slot__template').prefetch_related('faculty_assignments','section__period_delivery_policies','section__weekly_off_policies'))
+    non_teaching_entries = [entry for entry in entries if entry.entry_type == 'LIBRARY']
+    conflicts = [{'type':'NON_TEACHING_SOURCE_ANNOTATION','code':'NON_TEACHING_SOURCE_ANNOTATION',
+                  'severity':'ERROR','entry_id':str(entry.pk),'section_id':str(entry.section_id),
+                  'section':entry.section.name,'day':WEEKDAY_NAMES[entry.weekday],
+                  'time_slot':entry.start_slot.label,
+                  'message':'Legacy LIBRARY entry is not a scheduled class; correct it only through an approved timetable review.'}
+                 for entry in non_teaching_entries]
+    entries = [entry for entry in entries if entry.entry_type != 'LIBRARY']
+    # Apply proposed room IDs to these in-memory model instances only. This is
+    # used by read-only planners; no ScheduleEntry.save() is called.
+    if room_overrides:
+        from rooms.models import Room
+        override_ids = {str(value) for value in room_overrides.values() if value}
+        override_rooms = {str(room.pk): room for room in Room.objects.filter(
+            pk__in=override_ids).select_related('reserved_program')}
+        for entry in entries:
+            override_id = room_overrides.get(str(entry.pk), room_overrides.get(entry.pk))
+            if override_id is not None:
+                entry.room_id = str(override_id) if override_id else None
+                entry.room = override_rooms.get(str(override_id)) if override_id else None
     entry_faculty={entry.pk:[str(x.faculty_id) for x in entry.faculty_assignments.all()] for entry in entries}
     slots_by_template={}
-    conflicts=[]
     invalid_hybrid_sections=set()
     official_hybrid_section_ids=set()
     physical_offline_section_ids=set()
+    from scheduling.services.source_reservations import entry_reservation_conflicts, reservation_keys
+    all_reservations=reservation_keys(version)
     for entry in entries:
+        conflicts.extend(entry_reservation_conflicts(entry,all_reservations))
         from academics.weekly_off import get_section_weekly_off_policy
         weekly_off_policy=get_section_weekly_off_policy(entry.section,version.timetable.academic_session,version.timetable.semester)
         if weekly_off_policy and weekly_off_policy.policy_type=='WEEKLY_OFF' and entry.weekday==weekly_off_policy.weekday:
@@ -127,17 +200,28 @@ def validate_version(version):
         windows[entry.pk]=window
         if len(window)<entry.block_length: conflicts.append({'type':'INVALID_BLOCK','severity':'ERROR','message':'Block exceeds the configured time slots.','slots':[str(x.pk) for x in window]})
         if any(x.is_break for x in window): conflicts.append({'type':'BREAK_OVERLAP','severity':'ERROR','message':'Block crosses a break.','slots':[str(x.pk) for x in window]})
+        if entry.entry_type=='PRACTICAL' and entry.block_length!=entry.course_offering.required_block_size and not entry.course_offering.allow_remainder_period:
+            conflicts.append({'type':'PRACTICAL_BLOCK_INVALID','code':'PRACTICAL_BLOCK_INVALID','severity':'ERROR','entry_id':str(entry.pk),'required_block_size':entry.course_offering.required_block_size,'actual_block_size':entry.block_length,'message':'Practical block length does not match the CourseOffering requirement.'})
+        if entry.entry_type=='PRACTICAL':
+            from faculty.workload import MAX_CONSECUTIVE_TEACHING_MINUTES, slot_duration_minutes
+            block_minutes=sum(slot_duration_minutes(slot) for slot in window if not slot.is_break)
+            if block_minutes>MAX_CONSECUTIVE_TEACHING_MINUTES:
+                conflicts.append({'type':'PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','code':'PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','severity':'ERROR','entry_id':str(entry.pk),'required_block_size':entry.course_offering.required_block_size,'actual_block_size':entry.block_length,'block_minutes':block_minutes,'limit_minutes':MAX_CONSECUTIVE_TEACHING_MINUTES,'message':'Practical block exceeds the three-hour uninterrupted teaching limit; an explicit approved split is required.'})
+        if any(window[index].end_time!=window[index+1].start_time for index in range(len(window)-1)):
+            conflicts.append({'type':'INVALID_BLOCK_GAP','code':'INVALID_BLOCK_GAP','severity':'ERROR','entry_id':str(entry.pk),'message':'A multi-period entry crosses a real wall-clock gap.'})
     faculty_ids={faculty_id for values in entry_faculty.values() for faculty_id in values}
     availability={(str(x.faculty_id),x.weekday,str(x.time_slot_id)):x for x in FacultyAvailability.objects.filter(faculty_id__in=faculty_ids)}
     room_ids={str(x.room_id) for x in entries if x.room_id}
     from rooms.models import RoomEligibilityException
     room_exceptions=list(RoomEligibilityException.objects.filter(room_id__in=room_ids,active=True).select_related('course','program'))
     room_availability={(str(x.room_id),x.weekday,str(x.time_slot_id)):x for x in RoomAvailability.objects.filter(room_id__in=room_ids)}
-    section_index=defaultdict(list); room_index=defaultdict(list); faculty_index=defaultdict(list)
+    section_index=defaultdict(list); room_index=defaultdict(list); faculty_index=defaultdict(list);faculty_day_slots=defaultdict(dict)
     for entry in entries:
         for slot in windows[entry.pk]:
             key=(entry.weekday,str(slot.pk)); section_index[(str(entry.section_id),)+key].append(entry); room_index[(str(entry.room_id),)+key].append(entry) if entry.room_id else None
-            for faculty_id in entry_faculty[entry.pk]: faculty_index[(faculty_id,)+key].append(entry)
+            for faculty_id in entry_faculty[entry.pk]:
+                faculty_index[(faculty_id,)+key].append(entry)
+                faculty_day_slots[(faculty_id,entry.weekday)][str(slot.pk)]=slot
             for faculty_id in entry_faculty[entry.pk]:
                 blocked=availability.get((faculty_id,entry.weekday,str(slot.pk)))
                 if blocked and not blocked.is_available: conflicts.append({'type':'FACULTY_UNAVAILABLE','severity':'ERROR','message':'Faculty is unavailable.','faculty_id':faculty_id,'weekday':entry.weekday,'time_slot':str(slot.pk)})
@@ -155,48 +239,68 @@ def validate_version(version):
         section=next((entry.section for entry in entries if str(entry.section_id)==section_id),None)
         if section:
             conflicts.append({'type':'OFFLINE_DAY_MISSING','code':'OFFLINE_DAY_MISSING','severity':'ERROR','section_id':section_id,'section':section.name,'message':f'{section.name} must have at least one physical class on its configured offline weekday.'})
-    for index,conflict_type,message in ((section_index,'SECTION_CLASH','Section is already scheduled in this period.'),(room_index,'ROOM_CLASH','Room is already occupied.')):
+    for index,conflict_type,message in ((section_index,'SECTION_CLASH','Section is already scheduled in this period.'),(room_index,'ROOM_CLASH','Room is already occupied in this period.')):
         for grouped in index.values():
             for entry in grouped:
                 for other in grouped:
-                    if other.pk!=entry.pk and (conflict_type!='ROOM_CLASH' or entry.room_id): conflicts.append({'type':conflict_type,'severity':'ERROR','message':message,'conflicting_entry_id':str(other.pk)})
+                    if other.pk!=entry.pk and (conflict_type!='ROOM_CLASH' or entry.room_id):
+                        conflicts.append({'type':conflict_type,'code':conflict_type,'severity':'ERROR',
+                            'entry_id':str(entry.pk),'conflicting_entry_id':str(other.pk),
+                            'section_id':str(entry.section_id),'weekday':entry.weekday,
+                            'message':message})
     for (faculty_id,weekday,slot_id),grouped in faculty_index.items():
         for entry in grouped:
             for other in grouped:
                 if other.pk!=entry.pk: conflicts.append({'type':'FACULTY_CLASH','severity':'ERROR','message':'Faculty is already assigned in this period.','faculty_id':faculty_id,'conflicting_entry_id':str(other.pk),'weekday':weekday,'slots':[slot_id]})
-    from faculty.workload import workload_limits_by_faculty
-    workload_limits=workload_limits_by_faculty({key[0] for key in faculty_index})
-    slots_by_template={}
-    for entry in entries:
-        slots_by_template.setdefault(entry.start_slot.template_id, list(TimeSlot.objects.filter(template_id=entry.start_slot.template_id).order_by('order')))
-    faculty_by_id={str(a.faculty_id):a.faculty for entry in entries for a in entry.faculty_assignments.all()}
-    for faculty_id in {key[0] for key in faculty_index}:
-        daily_limit,consecutive_limit=workload_limits.get(faculty_id,(4,2))
-        for weekday in WORKING_DAYS:
-            occupied={slot for fid,day,slot in faculty_index if fid==faculty_id and day==weekday}
-            daily_periods=sum(len(grouped) for (fid,day,_slot),grouped in faculty_index.items() if fid==faculty_id and day==weekday)
-            if daily_periods>daily_limit:
-                person=faculty_by_id.get(faculty_id);name=(person.name or person.initials or person.employee_code) if person else faculty_id
-                conflicts.append({'type':'FACULTY_DAILY_LIMIT_EXCEEDED','code':'FACULTY_DAILY_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'faculty':name,'weekday':weekday,'day':WEEKDAY_NAMES[weekday],'periods':daily_periods,'limit':daily_limit,'message':f'{name} is assigned {daily_periods} teaching periods on {WEEKDAY_NAMES[weekday]}; the limit is {daily_limit}.'})
-            for template_slots in slots_by_template.values():
-                run=[]
-                for slot in template_slots:
-                    if slot.is_break:
-                        run=[]
-                        continue
-                    if str(slot.pk) in occupied:
-                        run.append(slot)
-                        if len(run)>consecutive_limit:
-                            person=faculty_by_id.get(faculty_id);name=(person.name or person.initials or person.employee_code) if person else faculty_id
-                            conflicts.append({'type':'FACULTY_CONSECUTIVE_LIMIT_EXCEEDED','code':'FACULTY_CONSECUTIVE_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'faculty':name,'weekday':weekday,'day':WEEKDAY_NAMES[weekday],'periods':len(run),'limit':consecutive_limit,'time_slot':slot.label,'message':f'{name} exceeds the {consecutive_limit}-period consecutive teaching limit on {WEEKDAY_NAMES[weekday]}.'})
-                    else:
-                        run=[]
+    from faculty.workload import faculty_load_from_slots, workload_limits_by_version, effective_workload_limits
+    workload_limits=workload_limits_by_version({faculty_id for faculty_id,_weekday in faculty_day_slots}, version)
+    faculty_names={str(item.pk):item.name or item.initials or item.employee_code or str(item.pk)
+                   for item in Faculty.objects.filter(pk__in={faculty_id for faculty_id,_day in faculty_day_slots})}
+    for (faculty_id,weekday),slots_by_id in faculty_day_slots.items():
+        daily_limit,consecutive_limit=effective_workload_limits(workload_limits, faculty_id, weekday)
+        metrics=faculty_load_from_slots(slots_by_id.values())
+        name=faculty_names.get(faculty_id,faculty_id)
+        if metrics['daily_minutes']>daily_limit:
+            code='DAILY_WORKLOAD_LIMIT_EXCEEDED' if daily_limit>300 else 'DAILY_WORKLOAD_OVERRIDE_REQUIRED'
+            conflicts.append({'type':code,'code':code,'severity':'ERROR','faculty_id':faculty_id,'faculty':name,'weekday':weekday,'day':WEEKDAY_NAMES[weekday],'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit,'over_by_minutes':metrics['daily_minutes']-daily_limit,'message':f'{name} exceeds the effective daily workload limit on {WEEKDAY_NAMES[weekday]}.'})
+        if metrics['longest_consecutive_minutes']>consecutive_limit:
+            conflicts.append({'type':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','code':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'faculty':name,'weekday':weekday,'day':WEEKDAY_NAMES[weekday],'consecutive_minutes':metrics['longest_consecutive_minutes'],'limit_minutes':consecutive_limit,'over_by_minutes':metrics['longest_consecutive_minutes']-consecutive_limit,'message':f'{name} exceeds the three-hour consecutive teaching limit on {WEEKDAY_NAMES[weekday]}.'})
     scheduled=defaultdict(int)
     for entry in entries: scheduled[entry.course_offering_id]+=entry.block_length
     completion=[]
-    for offering in version.timetable.semester.course_offerings.filter(active=True).select_related('course'):
-        count=scheduled[offering.pk]; completion.append({'course_offering_id':str(offering.pk),'required':offering.weekly_periods,'scheduled':count,'remaining':max(0,offering.weekly_periods-count),'complete':count>=offering.weekly_periods})
-    return {'valid':not conflicts,'error_count':len(conflicts),'warning_count':0,'conflicts':conflicts,'course_completion':completion}
+    effective_offerings=list(version.timetable.semester.course_offerings.filter(active=True).exclude(default_class_type='LIBRARY').select_related('course','section'))
+    from academics.versioned_requirements import annotate_effective_requirements
+    effective_payload=annotate_effective_requirements(version,effective_offerings)
+    for stale in effective_payload['stale_approved_items']:
+        conflicts.append({'type':'STALE_APPROVED_ACADEMIC_REQUIREMENT','code':'STALE_APPROVED_ACADEMIC_REQUIREMENT','severity':'ERROR',**stale,'message':'Approved academic requirement is stale; validation cannot treat it as effective.'})
+    for offering in effective_offerings:
+        count=scheduled[offering.pk]
+        if offering.effective_excluded:
+            if count:
+                conflicts.append({'type':'EXCLUDED_OFFERING_HAS_SCHEDULE_ENTRIES','code':'EXCLUDED_OFFERING_HAS_SCHEDULE_ENTRIES','severity':'ERROR','course_offering_id':str(offering.pk),'section':offering.section.name,'course_code':offering.course.code,'scheduled':count,'message':'The offering is excluded for this version but timetable entries still reference it.'})
+            continue
+        required=offering.effective_weekly_periods
+        completion.append({'course_offering_id':str(offering.pk),'required':required,'global_requirement':offering.weekly_periods,'scheduled':count,'remaining':max(0,required-count),'complete':count>=required,'provenance':offering.effective_provenance})
+    warnings=[]
+    for (faculty_id,weekday),slots_by_id in faculty_day_slots.items():
+        metrics=faculty_load_from_slots(slots_by_id.values())
+        limit=effective_workload_limits(workload_limits,faculty_id,weekday)[0]
+        if 300<metrics['daily_minutes']<=limit:
+            warnings.append({'type':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','code':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','severity':'WARNING','faculty_id':faculty_id,'weekday':weekday,'day':WEEKDAY_NAMES[weekday],'daily_minutes':metrics['daily_minutes'],'limit_minutes':limit})
+    entry_index = {str(entry.pk): entry for entry in entries}
+    for conflict in conflicts:
+        entry = entry_index.get(str(conflict.get('entry_id') or ''))
+        if not entry:
+            continue
+        conflict.setdefault('section_id', str(entry.section_id))
+        conflict.setdefault('section', entry.section.name)
+        conflict.setdefault('course_code', entry.course_offering.course.code)
+        conflict.setdefault('activity_type', entry.entry_type)
+        conflict.setdefault('room_id', str(entry.room_id) if entry.room_id else None)
+        conflict.setdefault('room', entry.room.code if entry.room_id else None)
+        conflict.setdefault('day', WEEKDAY_NAMES[entry.weekday] if entry.weekday < len(WEEKDAY_NAMES) else str(entry.weekday))
+        conflict.setdefault('time_slot', entry.start_slot.label)
+    return {'valid':not conflicts,'error_count':len(conflicts),'warning_count':len(warnings),'conflicts':conflicts,'warnings':warnings,'course_completion':completion}
 
 
 def validate_generated_entries(version, generated_entries, requirements, mode='REBUILD_UNLOCKED', scope=None):
@@ -206,7 +310,6 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
     from rooms.models import RoomEligibilityException
     from rooms.services.eligibility import room_eligibility_error
     from scheduling.solver.engine import fixed_occupancy
-    from faculty.workload import workload_limits_by_faculty
 
     scope_ids=set(map(str, scope or []))
     fixed_section,fixed_faculty,fixed_room=fixed_occupancy(version,mode,scope)
@@ -221,12 +324,16 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
     sections={str(item.pk):item for item in Section.objects.filter(pk__in=section_ids).select_related('program','semester__session').prefetch_related('period_delivery_policies','weekly_off_policies')}
     from academics.delivery import get_section_delivery_policy, get_section_delivery_policy_record
     official_hybrid_sections={sid for sid,section in sections.items() if (policy:=get_section_delivery_policy_record(section,version.timetable.semester)) and policy.active and policy.source=='OFFICIAL_TIMETABLE' and policy.mode=='HYBRID'}
-    preserved=version.entries.select_related('section','course_offering__course','start_slot','room').prefetch_related('section__weekly_off_policies','faculty_assignments__faculty')
+    preserved=version.entries.exclude(entry_type='LIBRARY').select_related('section','course_offering__course','start_slot__template','room').prefetch_related('section__weekly_off_policies','faculty_assignments__faculty')
     scope_ids=set(map(str,scope or []))
     if mode=='REBUILD_UNLOCKED':
         from django.db.models import Q
         preserved=preserved.filter(Q(locked=True)|~Q(section_id__in=scope_ids)) if scope_ids else preserved.filter(locked=True)
     conflicts=[]
+    from scheduling.services.source_reservations import entry_reservation_conflicts, reservation_keys
+    preserved_reservations=reservation_keys(version)
+    for fixed in preserved:
+        conflicts.extend(entry_reservation_conflicts(fixed,preserved_reservations))
     from academics.weekly_off import get_section_weekly_off_policy
     for fixed in preserved:
         fixed_policy=get_section_weekly_off_policy(fixed.section,version.timetable.academic_session,version.timetable.semester)
@@ -245,6 +352,14 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
     by_template=defaultdict(list)
     slot_lookup={str(slot.pk):slot for slot in slot_rows}
     for slot in slot_rows:by_template[slot.template_id].append(slot)
+    from faculty.workload import workload_limits_by_faculty
+    workload_slots=defaultdict(dict)
+    for fixed in preserved:
+        calendar=by_template.get(fixed.start_slot.template_id,[])
+        position=next((index for index,slot in enumerate(calendar) if slot.pk==fixed.start_slot_id),-1)
+        for slot in calendar[position:position+fixed.block_length] if position>=0 else []:
+            for assignment in fixed.faculty_assignments.all():
+                workload_slots[(str(assignment.faculty_id),fixed.weekday)][str(slot.pk)]=slot
     blocked={(str(row.room_id),row.weekday,str(row.time_slot_id)) for row in RoomAvailability.objects.filter(room_id__in=room_ids,status__in=('BLOCKED','MAINTENANCE'))}
     faculty_ids={str(faculty.get('faculty_id')) for item in generated_entries for faculty in item.get('faculty',[])}
     unavailable={(str(row.faculty_id),row.weekday,str(row.time_slot_id)) for row in FacultyAvailability.objects.filter(faculty_id__in=faculty_ids,is_available=False)}
@@ -265,6 +380,9 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
         section=sections.get(str(item.get('section_id')))
         room=rooms.get(str(item.get('room_id'))) if item.get('room_id') else None
         weekday=item.get('weekday');length=int(item.get('block_length') or 0)
+        if str(item.get('entry_type') or '').strip().upper() == 'LIBRARY':
+            add_error('NON_TEACHING_SOURCE_ANNOTATION','LIB is a source-only free-period annotation and cannot be generated as a class.',item,offering,section,room,weekday)
+            continue
         if not requirement or not offering or not section:
             add_error('GENERATED_REFERENCE_MISSING','Generated entry references a missing requirement, offering, or section.',item,offering,section,room,weekday)
             continue
@@ -281,9 +399,25 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
         ordered=by_template.get(slot_lookup.get(str(item.get('start_slot_id'))).template_id,[]) if slot_lookup.get(str(item.get('start_slot_id'))) else []
         pos=next((index for index,slot in enumerate(ordered) if str(slot.pk)==str(item.get('start_slot_id'))),-1)
         window=ordered[pos:pos+length] if pos>=0 else []
-        if length!=requirement.block_length or len(window)!=length or any(slot.is_break for slot in window) or any(window[i].order+1!=window[i+1].order for i in range(max(0,len(window)-1))):
+        from scheduling.services.source_reservations import conflicts_for_entry
+        for reserved_conflict in conflicts_for_entry(version, section.pk, weekday,
+                [slot.pk for slot in window], entry_id=item.get('requirement_id'),
+                reservations=preserved_reservations):
+            conflicts.append(reserved_conflict)
+        invalid_window = (length != requirement.block_length or len(window) != length
+            or any(slot.is_break for slot in window)
+            or any(window[i].order + 1 != window[i + 1].order
+                   or window[i].end_time != window[i + 1].start_time
+                   for i in range(max(0, len(window) - 1)))
+        )
+        if invalid_window:
             add_error('PRACTICAL_BLOCK_INVALID','Generated block length or contiguous slot window does not match its requirement.',item,offering,section,room,weekday,window[0] if window else None)
             continue
+        if item.get('entry_type')=='PRACTICAL':
+            from faculty.workload import MAX_CONSECUTIVE_TEACHING_MINUTES, slot_duration_minutes
+            block_minutes=sum(slot_duration_minutes(slot) for slot in window if not slot.is_break)
+            if block_minutes>MAX_CONSECUTIVE_TEACHING_MINUTES:
+                add_error('PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','Generated practical exceeds the three-hour uninterrupted teaching limit; an explicit approved split is required.',item,offering,section,room,weekday,window[0] if window else None)
         supplied=[str(value) for value in item.get('occupied_slot_ids',[])]
         if supplied and supplied!=[str(slot.pk) for slot in window]:
             add_error('OCCUPIED_SLOT_MISMATCH','Generated occupied slots do not match the contiguous block.',item,offering,section,room,weekday,window[0])
@@ -303,6 +437,10 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
             room_error=room_eligibility_error(room,offering,section,activity_type=item.get('entry_type'),weekday=weekday,slot_ids=[str(slot.pk) for slot in window],blocked_slots=blocked,exceptions=exceptions)
             if room_error:add_error(room_error['code'],room_error['message'],item,offering,section,room,weekday,window[0])
         slot_ids=[str(slot.pk) for slot in window]
+        for fac in item.get('faculty',[]):
+            faculty_id=str(fac.get('faculty_id'))
+            for slot in window:
+                workload_slots[(faculty_id,weekday)][str(slot.pk)]=slot
         for slot_id in slot_ids:
             slot=slot_lookup[slot_id]
             keys=[('SECTION',(str(section.pk),weekday,slot_id))]
@@ -322,24 +460,6 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
             conflicts.append({'code':'REQUIREMENT_OCCURRENCE_COUNT','type':'REQUIREMENT_OCCURRENCE_COUNT','severity':'ERROR','course_code':offering.course.code if offering else None,'section':section.name if section else None,'section_id':requirement.section_id,'message':f'Requirement {requirement.requirement_id} must occur exactly once in the generated result.'})
     generated_offline_sections={str(item.get('section_id')) for item in generated_entries if item.get('delivery_mode')=='OFFLINE' and item.get('room_id') and item.get('weekday')==get_section_delivery_policy(sections.get(str(item.get('section_id'))),version.timetable.semester)[1]}
     # Validate the complete post-generation schedule, including fixed entries.
-    complete_slots=defaultdict(set)
-    for key, ids in seen['FACULTY'].items():
-        if ids: complete_slots[key[:2]].add(key[2])
-    limits=workload_limits_by_faculty({key[0] for key in complete_slots})
-    for (faculty_id,weekday), occupied in complete_slots.items():
-        daily_limit,consecutive_limit=limits.get(faculty_id,(4,2))
-        daily_periods=sum(len(ids) for (fid,day,_slot),ids in seen['FACULTY'].items() if fid==faculty_id and day==weekday)
-        if daily_periods>daily_limit:
-            conflicts.append({'code':'FACULTY_DAILY_LIMIT_EXCEEDED','type':'FACULTY_DAILY_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'periods':daily_periods,'limit':daily_limit,'message':f'Faculty {faculty_id} exceeds the daily teaching-period limit ({daily_periods} > {daily_limit}).'})
-        for template_slots in by_template.values():
-            run=[]
-            for slot in template_slots:
-                if slot.is_break:run=[]
-                elif str(slot.pk) in occupied:
-                    run.append(slot)
-                    if len(run)>consecutive_limit:
-                        conflicts.append({'code':'FACULTY_CONSECUTIVE_LIMIT_EXCEEDED','type':'FACULTY_CONSECUTIVE_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'periods':len(run),'limit':consecutive_limit,'message':f'Faculty {faculty_id} exceeds the consecutive teaching-period limit ({len(run)} > {consecutive_limit}).'})
-                else:run=[]
     for section_id in sorted(official_hybrid_sections-(preserved_offline_sections|generated_offline_sections)):
         section=sections[section_id]
         conflicts.append({'code':'OFFLINE_DAY_MISSING','type':'OFFLINE_DAY_MISSING','severity':'ERROR','section_id':section_id,'section':section.name,'message':f'{section.name} must have at least one physical class on its configured offline weekday.'})
@@ -347,4 +467,17 @@ def validate_generated_entries(version, generated_entries, requirements, mode='R
         expected=sum(req.block_length for req in requirements if req.course_offering_id==offering_id)
         if scheduled[offering.pk]!=expected:
             conflicts.append({'code':'WEEKLY_PERIOD_MISMATCH','type':'WEEKLY_PERIOD_MISMATCH','severity':'ERROR','course_code':offering.course.code,'section':offering.section.name,'section_id':str(offering.section_id),'expected_periods':expected,'scheduled_periods':scheduled[offering.pk],'message':f'{offering.course.code} / {offering.section.name} has {scheduled[offering.pk]} generated periods; expected {expected}.'})
-    return {'valid':not conflicts,'error_count':len(conflicts),'conflicts':conflicts}
+    from faculty.workload import faculty_load_from_slots, workload_limits_by_version, effective_workload_limits
+    limits=workload_limits_by_version({faculty_id for faculty_id,_day in workload_slots}, version)
+    warnings=[]
+    for (faculty_id,weekday),slots_by_id in workload_slots.items():
+        daily_limit,consecutive_limit=effective_workload_limits(limits, faculty_id, weekday)
+        metrics=faculty_load_from_slots(slots_by_id.values())
+        if metrics['daily_minutes']>daily_limit:
+            code='DAILY_WORKLOAD_LIMIT_EXCEEDED' if daily_limit>300 else 'DAILY_WORKLOAD_OVERRIDE_REQUIRED'
+            conflicts.append({'code':code,'type':code,'severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit,'message':f'Faculty exceeds the effective daily workload limit on {WEEKDAY_NAMES[weekday]}.'})
+        elif metrics['daily_minutes']>300:
+            warnings.append({'code':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','type':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','severity':'WARNING','faculty_id':faculty_id,'weekday':weekday,'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit})
+        if metrics['longest_consecutive_minutes']>consecutive_limit:
+            conflicts.append({'code':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','type':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','severity':'ERROR','faculty_id':faculty_id,'weekday':weekday,'consecutive_minutes':metrics['longest_consecutive_minutes'],'limit_minutes':consecutive_limit,'message':f'Faculty exceeds the three-hour consecutive teaching limit on {WEEKDAY_NAMES[weekday]}.'})
+    return {'valid':not conflicts,'error_count':len(conflicts),'warning_count':len(warnings),'conflicts':conflicts,'warnings':warnings}

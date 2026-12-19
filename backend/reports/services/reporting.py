@@ -74,7 +74,8 @@ def entry_row(entry):
 
 def faculty_workload(request):
     if request.user.role == 'FACULTY' and getattr(request.user, 'faculty_profile', None): request = _with_query(request, faculty=str(request.user.faculty_profile.pk))
-    version = _version(request); grouped = defaultdict(lambda: {'assigned_courses': set(), 'sections': set(), 'lecture_periods': 0, 'practical_periods': 0, 'total_scheduled_periods': 0, 'day_periods': defaultdict(int)}); faculty_schedule = defaultdict(lambda: defaultdict(set)); calendar_by_template = {}
+    from faculty.workload import faculty_load_from_slots, format_hours, workload_limits_by_faculty, workload_limits_by_version, effective_workload_limits
+    version = _version(request); grouped = defaultdict(lambda: {'assigned_courses': set(), 'sections': set(), 'lecture_periods': 0, 'practical_periods': 0, 'total_scheduled_periods': 0, 'day_slots': defaultdict(list), 'lecture_minutes': 0, 'practical_minutes': 0, 'total_minutes': 0}); faculty_schedule = defaultdict(lambda: defaultdict(list)); calendar_by_template = {}
     if version:
         for entry in _entries(request, version):
             calendar = calendar_by_template.setdefault(entry.start_slot.template_id, list(TimeSlot.objects.filter(template_id=entry.start_slot.template_id).order_by('order')))
@@ -82,42 +83,42 @@ def faculty_workload(request):
             occupied = calendar[position:position + entry.block_length] if position >= 0 else []
             for assignment in entry.faculty_assignments.all():
                 row = grouped[assignment.faculty_id]; row['assigned_courses'].add(entry.course_offering.course.code); row['sections'].add(str(entry.section)); row['total_scheduled_periods'] += entry.block_length
-                row['day_periods'][entry.weekday] += entry.block_length
-                faculty_schedule[assignment.faculty_id][entry.weekday].update(str(slot.pk) for slot in occupied if not slot.is_break)
-                if entry.entry_type == 'PRACTICAL': row['practical_periods'] += entry.block_length
-                else: row['lecture_periods'] += entry.block_length
+                teaching_slots = [slot for slot in occupied if not slot.is_break]
+                minutes = sum((slot.end_time.hour * 60 + slot.end_time.minute) - (slot.start_time.hour * 60 + slot.start_time.minute) for slot in teaching_slots)
+                row['day_slots'][entry.weekday].extend(teaching_slots)
+                faculty_schedule[assignment.faculty_id][entry.weekday].extend(teaching_slots)
+                row['total_minutes'] += minutes
+                if entry.entry_type == 'PRACTICAL': row['practical_periods'] += entry.block_length; row['practical_minutes'] += minutes
+                else: row['lecture_periods'] += entry.block_length; row['lecture_minutes'] += minutes
     # Keep the report scoped to active faculty in the same academic/filter scope,
     # including faculty with no published entries so workload can be balanced.
     faculty_qs = Faculty.objects.select_related('user', 'department').filter(active=True)
     if request.query_params.get('faculty'): faculty_qs = faculty_qs.filter(pk=request.query_params['faculty'])
     if request.query_params.get('department'): faculty_qs = faculty_qs.filter(department_id=request.query_params['department'])
-    from faculty.workload import workload_limits_by_faculty
-    policies = workload_limits_by_faculty(f.pk for f in faculty_qs)
+    policies = workload_limits_by_version((f.pk for f in faculty_qs), version) if version else workload_limits_by_faculty(f.pk for f in faculty_qs)
     rows = []
     for f in faculty_qs:
-        daily_limit, consecutive_limit = policies.get(str(f.pk), (4, 2))
-        day_slots = faculty_schedule[f.pk]
-        daily_periods = grouped[f.pk]['day_periods']
-        highest_daily = max((daily_periods.get(day, 0) for day in WORKING_DAYS), default=0)
-        highest_consecutive = 0
-        for calendar in calendar_by_template.values():
-            for day in WORKING_DAYS:
-                streak = 0
-                for slot in calendar:
-                    if slot.is_break:
-                        streak = 0
-                    elif str(slot.pk) in day_slots.get(day, set()):
-                        streak += 1; highest_consecutive = max(highest_consecutive, streak)
-                    else:
-                        streak = 0
+        day_metrics = {day: faculty_load_from_slots(faculty_schedule[f.pk][day]) for day in WORKING_DAYS}
+        day_limits = {day: effective_workload_limits(policies, f.pk, day) for day in WORKING_DAYS}
+        daily_limit = max((limits[0] for limits in day_limits.values()), default=300)
+        consecutive_limit = min((limits[1] for limits in day_limits.values()), default=180)
+        highest_daily = max((metric['daily_minutes'] for metric in day_metrics.values()), default=0)
+        highest_consecutive = max((metric['longest_consecutive_minutes'] for metric in day_metrics.values()), default=0)
         rows.append({'faculty_id': str(f.pk), 'faculty_name': faculty_name(f), 'employee_code': f.employee_code, 'department': f.department.name,
              'assigned_courses': sorted(grouped[f.pk]['assigned_courses']), 'sections': sorted(grouped[f.pk]['sections']),
              'lecture_periods': grouped[f.pk]['lecture_periods'], 'practical_periods': grouped[f.pk]['practical_periods'],
-             'total_scheduled_periods': grouped[f.pk]['total_scheduled_periods'], 'total_weekly_teaching_hours': grouped[f.pk]['total_scheduled_periods'],
+             'total_scheduled_periods': grouped[f.pk]['total_scheduled_periods'], 'total_weekly_teaching_hours': format_hours(grouped[f.pk]['total_minutes']),
+             'total_teaching_minutes': grouped[f.pk]['total_minutes'], 'lecture_teaching_hours': format_hours(grouped[f.pk]['lecture_minutes']),
+             'practical_teaching_hours': format_hours(grouped[f.pk]['practical_minutes']),
              'distinct_courses': len(grouped[f.pk]['assigned_courses']), 'distinct_sections': len(grouped[f.pk]['sections']),
-             'max_daily_periods': daily_limit, 'max_consecutive_periods': consecutive_limit,
-             'highest_daily_load': highest_daily, 'highest_consecutive_load': highest_consecutive,
-             'daily_limit_exceeded': highest_daily > daily_limit, 'consecutive_limit_exceeded': highest_consecutive > consecutive_limit})
+             'max_daily_minutes': daily_limit, 'max_consecutive_minutes': consecutive_limit,
+             'max_daily_hours': format_hours(daily_limit), 'max_consecutive_hours': format_hours(consecutive_limit),
+             'daily_limits_by_weekday': {DAYS.get(day, str(day)): limits[0] for day, limits in day_limits.items()},
+             'approved_override_used': any(day_metrics[day]['daily_minutes'] > 300 and day_metrics[day]['daily_minutes'] <= day_limits[day][0] for day in WORKING_DAYS),
+             'highest_daily_load_minutes': highest_daily, 'highest_consecutive_load_minutes': highest_consecutive,
+             'highest_daily_load_hours': format_hours(highest_daily), 'highest_consecutive_load_hours': format_hours(highest_consecutive),
+             'daily_limit_exceeded': any(day_metrics[day]['daily_minutes'] > day_limits[day][0] for day in WORKING_DAYS), 'consecutive_limit_exceeded': highest_consecutive > consecutive_limit,
+             'daily_limit_enforced': True, 'consecutive_limit_enforced': True})
     return sorted(rows, key=lambda row: (-row['total_scheduled_periods'], row['faculty_name'].lower()))
 
 def _with_query(request, **values):
@@ -675,25 +676,17 @@ def faculty_timetable_visual(request):
     def faculty_label(faculty):
         return faculty_name(faculty) or 'Unnamed faculty'
 
-    def longest_consecutive_load(faculty_id, entries):
-        longest = 0
-        template_ids = {entry.start_slot.template_id for entry in entries}
-        for template_id in template_ids:
-            calendar = slots_by_template.get(template_id, [])
-            for day in scoped_days:
-                occupied = {slot_id for entry in entries if entry.weekday == day and
-                            any(str(item.faculty_id) == str(faculty_id) for item in assignments_by_entry.get(entry.pk, []))
-                            for slot_id in entry_payload(entry, include_faculty=False)['occupied_slot_ids']}
-                run = 0
-                for slot in calendar:
-                    if slot.is_break:
-                        run = 0
-                    elif str(slot.pk) in occupied:
-                        run += 1
-                        longest = max(longest, run)
-                    else:
-                        run = 0
-        return longest
+    def faculty_slot_metrics(faculty_id, entries):
+        from faculty.workload import faculty_load_from_slots
+        by_day = defaultdict(list)
+        for entry in entries:
+            if not any(str(item.faculty_id) == str(faculty_id) for item in assignments_by_entry.get(entry.pk, [])):
+                continue
+            calendar = slots_by_template.get(entry.start_slot.template_id, [])
+            pos = next((i for i, slot in enumerate(calendar) if slot.pk == entry.start_slot_id), -1)
+            if pos >= 0:
+                by_day[entry.weekday].extend(calendar[pos:pos + entry.block_length])
+        return {day: faculty_load_from_slots(by_day[day]) for day in scoped_days}
 
     def entry_payload(entry, include_faculty=True):
         row = entry_row(entry)
@@ -718,23 +711,31 @@ def faculty_timetable_visual(request):
 
     def summarize(entries):
         courses, sections, physical_rooms, days = set(), set(), set(), set()
-        online_periods = offline_periods = periods = 0
-        daily = defaultdict(int)
+        online_periods = offline_periods = periods = total_minutes = online_minutes = offline_minutes = 0
+        daily = defaultdict(int); daily_minutes = defaultdict(int)
         course_data, section_data, room_data = {}, {}, {}
         for entry in entries:
             course = entry.course_offering.course
             section = entry.section
             length = entry.block_length
             periods += length
+            calendar = slots_by_template.get(entry.start_slot.template_id, [])
+            pos = next((i for i, slot in enumerate(calendar) if slot.pk == entry.start_slot_id), -1)
+            occupied_slots = calendar[pos:pos + length] if pos >= 0 else []
+            entry_minutes = sum((slot.end_time.hour * 60 + slot.end_time.minute) - (slot.start_time.hour * 60 + slot.start_time.minute) for slot in occupied_slots if not slot.is_break)
+            total_minutes += entry_minutes
             days.add(entry.weekday)
             daily[entry.weekday] += length
+            daily_minutes[entry.weekday] += entry_minutes
             courses.add(course.pk)
             sections.add(section.pk)
             if entry.delivery_mode == ScheduleEntry.DeliveryMode.ONLINE:
                 online_periods += length
+                online_minutes += entry_minutes
                 room_key, room_label = 'online', 'ONLINE'
             else:
                 offline_periods += length
+                offline_minutes += entry_minutes
                 room_key, room_label = (entry.room_id or 'unassigned'), entry.room.code if entry.room_id else 'Room not assigned'
                 if entry.room_id:
                     physical_rooms.add(entry.room_id)
@@ -748,18 +749,19 @@ def faculty_timetable_visual(request):
         days_with_teaching = [day for day in scoped_days if daily.get(day, 0)]
         busiest = max(days_with_teaching, key=lambda day: (daily[day], -scoped_days.index(day))) if days_with_teaching else None
         lightest = min(days_with_teaching, key=lambda day: (daily[day], scoped_days.index(day))) if days_with_teaching else None
-        return {'scheduled_classes': len(entries), 'teaching_periods': periods, 'distinct_courses': len(courses),
+        return {'scheduled_classes': len(entries), 'teaching_periods': periods, 'teaching_minutes':total_minutes, 'teaching_hours':round(total_minutes/60,2), 'distinct_courses': len(courses),
                 'distinct_sections': len(sections), 'rooms_used': len(physical_rooms), 'teaching_days': len(days),
                 'online_periods': online_periods, 'offline_periods': offline_periods,
+                'online_minutes':online_minutes, 'offline_minutes':offline_minutes,
                 'busiest_day': {'weekday': busiest, 'day': DAYS.get(busiest) if busiest is not None else None, 'periods': daily[busiest]} if busiest is not None else None,
                 'lightest_teaching_day': {'weekday': lightest, 'day': DAYS.get(lightest) if lightest is not None else None, 'periods': daily[lightest]} if lightest is not None else None,
-                'day_load': [{'weekday': day, 'day': DAYS.get(day, str(day)), 'periods': daily.get(day, 0)} for day in scoped_days],
+                'day_load': [{'weekday': day, 'day': DAYS.get(day, str(day)), 'periods': daily.get(day, 0), 'teaching_minutes':daily_minutes.get(day,0), 'teaching_hours':round(daily_minutes.get(day,0)/60,2)} for day in scoped_days],
                 'course_load': [{'course_id': row['course_id'], 'course_code': row['course_code'], 'course_name': row['course_name'], 'periods': row['periods'], 'sections': len(row['sections'])} for row in sorted(course_data.values(), key=lambda x: x['course_code'].casefold())],
                 'section_load': sorted(section_data.values(), key=lambda x: (-x['periods'], x['section'].casefold())),
                 'room_load': sorted(room_data.values(), key=lambda x: (-x['periods'], x['room'].casefold()))}
 
-    from faculty.workload import workload_limits_by_faculty
-    report_limits = workload_limits_by_faculty({faculty.pk for faculty in faculty_scope})
+    from faculty.workload import workload_limits_by_faculty, workload_limits_by_version, effective_workload_limits
+    report_limits = workload_limits_by_version({faculty.pk for faculty in faculty_scope}, version) if version else workload_limits_by_faculty({faculty.pk for faculty in faculty_scope})
     faculty_rows = []
     all_periods = all_courses = 0
     distribution = [0, 0, 0, 0, 0, 0]
@@ -771,17 +773,24 @@ def faculty_timetable_visual(request):
         count = metric['teaching_periods']
         bucket = 0 if count == 0 else 1 if count <= 5 else 2 if count <= 10 else 3 if count <= 15 else 4 if count <= 20 else 5
         distribution[bucket] += 1
-        daily_limit, consecutive_limit = report_limits.get(str(faculty.pk), (4, 2))
-        highest_daily = max((item['periods'] for item in metric['day_load']), default=0)
-        highest_consecutive = longest_consecutive_load(faculty.pk, entries)
+        slot_metrics = faculty_slot_metrics(faculty.pk, entries)
+        highest_daily = max((item['daily_minutes'] for item in slot_metrics.values()), default=0)
+        highest_consecutive = max((item['longest_consecutive_minutes'] for item in slot_metrics.values()), default=0)
+        day_limits = {day: effective_workload_limits(report_limits, faculty.pk, day) for day in scoped_days}
+        daily_limit = max((limits[0] for limits in day_limits.values()), default=300)
+        consecutive_limit = min((limits[1] for limits in day_limits.values()), default=180)
         faculty_rows.append({'faculty_id': str(faculty.pk), 'faculty_name': faculty_label(faculty),
                              'employee_code': faculty.employee_code or '', 'department': faculty.department.name,
                              'teaching_periods': count, 'scheduled_classes': metric['scheduled_classes'],
                              'distinct_courses': metric['distinct_courses'], 'distinct_sections': metric['distinct_sections'],
-                             'max_daily_periods': daily_limit, 'max_consecutive_periods': consecutive_limit,
-                             'highest_daily_load': highest_daily, 'daily_limit_exceeded': highest_daily > daily_limit,
-                             'highest_consecutive_load': highest_consecutive,
-                             'consecutive_limit_exceeded': highest_consecutive > consecutive_limit})
+                              'max_daily_minutes': daily_limit, 'max_consecutive_minutes': consecutive_limit,
+                              'max_daily_hours':round(daily_limit/60,2),'max_consecutive_hours':round(consecutive_limit/60,2),
+                              'daily_limits_by_weekday': {DAYS.get(day, str(day)): limits[0] for day, limits in day_limits.items()},
+                              'approved_override_used': any(slot_metrics.get(day, {}).get('daily_minutes', 0) > 300 and slot_metrics.get(day, {}).get('daily_minutes', 0) <= day_limits[day][0] for day in scoped_days),
+                              'highest_daily_load_minutes': highest_daily,'highest_daily_load_hours':round(highest_daily/60,2), 'daily_limit_exceeded': any(slot_metrics.get(day, {}).get('daily_minutes', 0) > day_limits[day][0] for day in scoped_days),
+                             'highest_consecutive_load_minutes': highest_consecutive,'highest_consecutive_load_hours':round(highest_consecutive/60,2),
+                              'consecutive_limit_exceeded': highest_consecutive > consecutive_limit,
+                              'daily_limit_enforced':True,'consecutive_limit_enforced':True})
     faculty_rows.sort(key=lambda row: (-row['teaching_periods'], row['faculty_name'].casefold(), row['faculty_id']))
     week_keys = ['0 periods', '1-5 periods', '6-10 periods', '11-15 periods', '16-20 periods', '21+ periods']
     overview = {'faculty_with_published_classes': sum(row['teaching_periods'] > 0 for row in faculty_rows),
@@ -801,13 +810,17 @@ def faculty_timetable_visual(request):
                 'availability': {'configured': False, 'message': 'Select a faculty member to see configured availability.'}}
 
     metrics = summarize(selected_rows)
-    daily_limit, consecutive_limit = report_limits.get(str(selected.pk), (4, 2))
-    highest_consecutive = longest_consecutive_load(selected.pk, selected_rows)
-    metrics.update({'max_daily_periods': daily_limit, 'max_consecutive_periods': consecutive_limit,
-                    'highest_daily_load': max((item['periods'] for item in metrics['day_load']), default=0),
-                    'daily_limit_exceeded': max((item['periods'] for item in metrics['day_load']), default=0) > daily_limit,
-                    'highest_consecutive_load': highest_consecutive,
-                    'consecutive_limit_exceeded': highest_consecutive > consecutive_limit})
+    selected_slot_metrics = faculty_slot_metrics(selected.pk, selected_rows)
+    highest_daily = max((item['daily_minutes'] for item in selected_slot_metrics.values()), default=0)
+    highest_consecutive = max((item['longest_consecutive_minutes'] for item in selected_slot_metrics.values()), default=0)
+    selected_daily_limit, selected_consecutive_limit = report_limits.get(str(selected.pk), (300, 180))
+    metrics.update({'max_daily_minutes': selected_daily_limit, 'max_consecutive_minutes': selected_consecutive_limit,
+                    'max_daily_hours':round(selected_daily_limit/60,2),'max_consecutive_hours':round(selected_consecutive_limit/60,2),
+                    'highest_daily_load_minutes': highest_daily,'highest_daily_load_hours':round(highest_daily/60,2),
+                    'daily_limit_exceeded': highest_daily > selected_daily_limit,
+                    'highest_consecutive_load_minutes': highest_consecutive,'highest_consecutive_load_hours':round(highest_consecutive/60,2),
+                    'consecutive_limit_exceeded': highest_consecutive > selected_consecutive_limit,
+                    'daily_limit_enforced':True,'consecutive_limit_enforced':True})
     selected_slots = next((slots_by_template.get(entry.start_slot.template_id, []) for entry in selected_rows), None)
     if selected_slots is None:
         selected_slots = slots_by_template.get(templates[0].pk, []) if templates else []

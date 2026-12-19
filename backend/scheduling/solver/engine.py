@@ -15,15 +15,21 @@ def diagnose_session_blocks(version, mode='REBUILD_UNLOCKED', scope=None):
     entries=version.entries.all()
     offerings=CourseOffering.objects.filter(semester=version.timetable.semester,active=True).select_related('course','section').prefetch_related(Prefetch('schedule_entries',queryset=entries,to_attr='_diagnostic_entries'))
     if scope:offerings=offerings.filter(section_id__in=scope)
+    offerings=list(offerings)
+    from academics.versioned_requirements import annotate_effective_requirements
+    annotate_effective_requirements(version,offerings)
     rows=[]
     for offering in offerings:
+        if offering.default_class_type == 'LIBRARY' or offering.effective_excluded:
+            continue
         fixed=[entry for entry in offering._diagnostic_entries if mode=='FILL_GAPS' or entry.locked]
         locked=sum(entry.block_length for entry in fixed)
-        remaining=offering.weekly_periods-locked
-        activity=offering.default_class_type
-        block=1 if activity in {'LECTURE','TUTORIAL'} else int(offering.required_block_size or 1)
-        if offering.weekly_periods%block or remaining<0 or remaining%block:
-            rows.append({'course_code':offering.course.code,'course_name':offering.course.name,'section':offering.section.name,'activity_type':offering.default_class_type,'weekly_periods':offering.weekly_periods,'block_size':block,'locked_periods':locked,'remaining_periods':remaining,'status':'OVER_SATISFIED' if remaining<0 else 'INVALID_MASTER_BLOCK' if offering.weekly_periods%block else 'INVALID_REMAINDER'})
+        periods=offering.effective_weekly_periods
+        remaining=periods-locked
+        activity=offering.effective_activity_type
+        block=1 if activity in {'LECTURE','TUTORIAL'} else int(offering.effective_required_block_size or 1)
+        if periods%block or remaining<0 or remaining%block:
+            rows.append({'course_code':offering.course.code,'course_name':offering.course.name,'section':offering.section.name,'activity_type':activity,'weekly_periods':periods,'block_size':block,'locked_periods':locked,'remaining_periods':remaining,'status':'OVER_SATISFIED' if remaining<0 else 'INVALID_MASTER_BLOCK' if periods%block else 'INVALID_REMAINDER'})
     return rows
 @dataclass(frozen=True)
 class FacultyAssignment: faculty_id:str; role:str
@@ -35,17 +41,59 @@ class Candidate:
     requirement_id:str; course_offering_id:str; section_id:str; weekday:int; start_slot_id:str; occupied_slot_ids:tuple[str,...]; block_length:int; room_id:str; faculty:tuple[FacultyAssignment,...]; entry_type:str; delivery_mode:str='OFFLINE'
 def resolve_slots(start,block,by_template):
     ordered=by_template.get(str(start.template_id),[]);pos=next((i for i,x in enumerate(ordered) if x.id==start.id),-1);window=ordered[pos:pos+block] if pos>=0 else []
-    if len(window)!=block or any(x.is_break for x in window) or any(window[i].order+1!=window[i+1].order for i in range(len(window)-1)):return []
+    if (len(window)!=block or any(x.is_break for x in window)
+        or any(window[i].order+1!=window[i+1].order or window[i].end_time!=window[i+1].start_time
+               for i in range(len(window)-1))):return []
     return window
 def build_requirements(version,config,statistics=None):
     from academics.models import CourseOffering
     from django.db.models import Prefetch
-    mode=config.get('mode','FILL_GAPS');scope=config.get('section_ids');entry_qs=version.entries.all().prefetch_related('faculty_assignments');qs=CourseOffering.objects.filter(semester=version.timetable.semester,active=True).select_related('course','section').prefetch_related(Prefetch('schedule_entries',queryset=entry_qs,to_attr='_generation_entries'), 'faculties__faculty');qs=qs.filter(section_id__in=scope) if scope else qs;result=[];errors=[];rules={str(x.get('course_offering_id')):x for x in config.get('offering_rules',[])}
-    for offering in qs:
-        entries=list(getattr(offering,'_generation_entries',[]));fixed=entries if mode=='FILL_GAPS' else [x for x in entries if x.locked];remaining=offering.weekly_periods-sum(x.block_length for x in fixed)
-        activity=next((x.get('entry_type') for x in config.get('offering_rules',[]) if str(x.get('course_offering_id'))==str(offering.id)),None) or offering.default_class_type
+    mode=config.get('mode','FILL_GAPS');scope=config.get('section_ids');entry_qs=version.entries.all().prefetch_related('faculty_assignments');qs=CourseOffering.objects.filter(semester=version.timetable.semester,active=True).select_related('course','section').prefetch_related(Prefetch('schedule_entries',queryset=entry_qs,to_attr='_generation_entries'), 'faculties__faculty');qs=qs.filter(section_id__in=scope) if scope else qs;offerings=list(qs);result=[];errors=[];rules={str(x.get('course_offering_id')):x for x in config.get('offering_rules',[])}
+    from academics.versioned_requirements import annotate_effective_requirements
+    effective_payload=annotate_effective_requirements(version,offerings)
+    for stale in effective_payload['stale_approved_items']:
+        errors.append({'code':'STALE_APPROVED_ACADEMIC_REQUIREMENT','severity':'ERROR',**stale,'message':'An approved version-scoped academic requirement is stale and cannot be used by generation.'})
+    for offering in offerings:
+        entries=[x for x in getattr(offering,'_generation_entries',[]) if x.entry_type != 'LIBRARY']
+        if offering.effective_excluded:
+            if entries:
+                errors.append({'code':'EXCLUDED_OFFERING_HAS_SCHEDULE_ENTRIES','severity':'ERROR','course_offering_id':str(offering.pk),'section':offering.section.name,'course_code':offering.course.code,'entry_ids':[str(x.pk) for x in entries],'message':'The approved version requirement excludes this offering, but existing entries still reference it; review them separately.'})
+            continue
+        weekly_periods=offering.effective_weekly_periods
+        fixed=entries if mode=='FILL_GAPS' else [x for x in entries if x.locked];remaining=weekly_periods-sum(x.block_length for x in fixed)
+        activity=next((x.get('entry_type') for x in config.get('offering_rules',[]) if str(x.get('course_offering_id'))==str(offering.id)),None) or offering.effective_activity_type
+        if offering.default_class_type == 'LIBRARY' or activity == 'LIBRARY':
+            errors.append({'code':'NON_TEACHING_SOURCE_ANNOTATION','course_offering_id':str(offering.pk),
+                           'course_code':offering.course.code,'section':offering.section.name,
+                           'weekly_periods_excluded':weekly_periods,
+                           'message':'A LIBRARY-classified offering is not schedulable from the LIB free-period marker; review its academic classification.'})
+            continue
         rule=rules.get(str(offering.id),{})
-        block=1 if activity in {'LECTURE','TUTORIAL'} else int(rule.get('block_size') or offering.required_block_size or 1)
+        block=1 if activity in {'LECTURE','TUTORIAL'} else int(rule.get('block_size') or offering.effective_required_block_size or 1)
+        if activity=='PRACTICAL' and block>0:
+            from common.models import TimeSlot
+            from faculty.workload import MAX_CONSECUTIVE_TEACHING_MINUTES, slot_duration_minutes
+            calendars=defaultdict(list)
+            for slot in TimeSlot.objects.filter(template__institution=version.timetable.institution).order_by('template_id','order'):
+                calendars[slot.template_id].append(slot)
+            block_durations=[]
+            for calendar in calendars.values():
+                for index in range(len(calendar)-block+1):
+                    window=calendar[index:index+block]
+                    if (any(slot.is_break for slot in window)
+                            or any(window[pos].order+1!=window[pos+1].order
+                                   or window[pos].end_time!=window[pos+1].start_time
+                                   for pos in range(len(window)-1))):
+                        continue
+                    block_durations.append(sum(slot_duration_minutes(slot) for slot in window))
+            if block_durations and min(block_durations)>MAX_CONSECUTIVE_TEACHING_MINUTES:
+                errors.append({'code':'PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT',
+                    'course_offering_id':str(offering.pk),'course_code':offering.course.code,
+                    'section':offering.section.name,'required_block_size':block,
+                    'minimum_contiguous_minutes':min(block_durations),
+                    'consecutive_limit_minutes':MAX_CONSECUTIVE_TEACHING_MINUTES,
+                    'message':f'{offering.course.code} / {offering.section.name} requires a {block}-period practical block, but the shortest configured continuous block is {min(block_durations)} minutes and exceeds the 180-minute faculty limit. Academic approval and an explicit permitted split-session pattern are required.'})
+                continue
         if remaining==0:
             if statistics is not None:statistics['fully_satisfied_offerings_skipped']=statistics.get('fully_satisfied_offerings_skipped',0)+1
             continue
@@ -54,11 +102,17 @@ def build_requirements(version,config,statistics=None):
             errors.append({'code':'PARTIAL_LOCKED_BLOCK','course_offering_id':str(offering.id),'course_code':offering.course.code,'section':offering.section.name,'weekday':partial.weekday,'slot_id':str(partial.start_slot_id),'entry_id':str(partial.pk),'expected_block_size':block,'actual_block_size':partial.block_length,'message':f'Locked {offering.course.code} / {offering.section.name} entry has {partial.block_length} periods; this offering requires blocks of {block}.'})
             continue
         if remaining<0:
-            errors.append({'code':'FIXED_PERIODS_EXCEED_REQUIREMENT','course_offering_id':str(offering.id),'course_code':offering.course.code,'section':offering.section.name,'weekly_periods':offering.weekly_periods,'fixed_periods':sum(x.block_length for x in fixed),'preserved_periods':sum(x.block_length for x in fixed),'locked_periods':offering.weekly_periods-remaining,'remaining_periods':remaining,'mode':mode,'source_entry_ids':[str(x.pk) for x in fixed],'message':f'{offering.course.code} / {offering.section.name} has more preserved periods than its weekly requirement.'})
+            errors.append({'code':'FIXED_PERIODS_EXCEED_REQUIREMENT','course_offering_id':str(offering.id),'course_code':offering.course.code,'section':offering.section.name,'weekly_periods':weekly_periods,'fixed_periods':sum(x.block_length for x in fixed),'preserved_periods':sum(x.block_length for x in fixed),'locked_periods':weekly_periods-remaining,'remaining_periods':remaining,'mode':mode,'source_entry_ids':[str(x.pk) for x in fixed],'message':f'{offering.course.code} / {offering.section.name} has more preserved periods than its effective version requirement.'})
             continue
         assign=rule.get('faculty') or [{'faculty_id':str(x.faculty_id),'role':x.role} for x in offering.faculties.all()]
         if remaining and not assign:
             errors.append({'code':'NO_FACULTY_ASSIGNMENT','course_offering_id':str(offering.id),'course_code':offering.course.code,'section':offering.section.name,'message':f'{offering.course.code} / {offering.section.name} has no faculty assignment.'})
+            continue
+        assigned_ids=[str(item.get('faculty_id')) for item in assign if item.get('faculty_id')]
+        if len(assigned_ids)!=len(set(assigned_ids)):
+            errors.append({'code':'DUPLICATE_FACULTY_ASSIGNMENT','course_offering_id':str(offering.id),
+                'course_code':offering.course.code,'section':offering.section.name,
+                'message':f'{offering.course.code} / {offering.section.name} lists the same faculty more than once; team-teaching workload must count each faculty member once.'})
             continue
         lengths=rule.get('session_lengths')
         allow_remainder=bool(rule.get('allow_remainder_period', offering.allow_remainder_period or config.get('allow_remainder_period',False))) and activity=='PRACTICAL'
@@ -68,7 +122,7 @@ def build_requirements(version,config,statistics=None):
         # weekly requirement. In REBUILD_UNLOCKED, locked source placements
         # are preserved, so normalize that full pattern to the remaining
         # periods using the offering's configured block size.
-        if lengths is not None and sum(lengths)==offering.weekly_periods and sum(lengths)!=remaining:
+        if lengths is not None and sum(lengths)==weekly_periods and sum(lengths)!=remaining:
             lengths=([block]*(remaining//block)+[remaining%block] if allow_remainder and remaining%block else normalize_session_pattern(lengths,remaining,block))
         invalid_pattern = (
             lengths is None
@@ -78,17 +132,18 @@ def build_requirements(version,config,statistics=None):
             or (lengths and int(lengths[-1]) != block and not allow_remainder)
         )
         if invalid_pattern:
-            errors.append({'code':'INVALID_SESSION_PATTERN','course_offering_id':str(offering.id),'course_code':offering.course.code,'course_name':offering.course.name,'section':offering.section.name,'activity_type':rule.get('entry_type',offering.default_class_type),'weekly_periods':offering.weekly_periods,'locked_periods':offering.weekly_periods-remaining,'remaining_periods':remaining,'required_block_size':block,'pattern':lengths,'provided_session_lengths':lengths,'message':f'{remaining} remaining periods cannot be represented using blocks of {block}.'})
+            errors.append({'code':'INVALID_SESSION_PATTERN','course_offering_id':str(offering.id),'course_code':offering.course.code,'course_name':offering.course.name,'section':offering.section.name,'activity_type':rule.get('entry_type',offering.effective_activity_type),'weekly_periods':weekly_periods,'locked_periods':weekly_periods-remaining,'remaining_periods':remaining,'required_block_size':block,'pattern':lengths,'provided_session_lengths':lengths,'message':f'{remaining} remaining periods cannot be represented using blocks of {block}.'})
             continue
         from rooms.services.eligibility import normalize_room_type_requirement
         normalized_room_type=normalize_room_type_requirement(offering.room_type_requirement)
-        for i,length in enumerate(lengths):result.append(Requirement(f'{offering.id}:{i}',str(offering.id),str(offering.section_id),rule.get('entry_type',offering.default_class_type),int(length),tuple(FacultyAssignment(str(x['faculty_id']),x.get('role','PRIMARY')) for x in assign),normalized_room_type,offering.section.student_strength))
+        for i,length in enumerate(lengths):result.append(Requirement(f'{offering.id}:{i}',str(offering.id),str(offering.section_id),rule.get('entry_type',offering.effective_activity_type),int(length),tuple(FacultyAssignment(str(x['faculty_id']),x.get('role','PRIMARY')) for x in assign),normalized_room_type,offering.section.student_strength))
     return result,errors
 def fixed_occupancy(version,mode,scope=None):
     from django.db.models import Prefetch
     from common.models import TimeSlot
     fixed=version.entries.select_related('start_slot__template').prefetch_related('faculty_assignments',Prefetch('start_slot__template__slots',queryset=TimeSlot.objects.order_by('order')));fixed=(fixed.filter(locked=True)|version.entries.exclude(section_id__in=scope)) if mode=='REBUILD_UNLOCKED' and scope else fixed.filter(locked=True) if mode=='REBUILD_UNLOCKED' else fixed;section=defaultdict(set);faculty=defaultdict(set);room=defaultdict(set)
     for e in fixed:
+        if e.entry_type == 'LIBRARY':continue
         ordered=list(e.start_slot.template.slots.all());pos=next((i for i,x in enumerate(ordered) if x.id==e.start_slot_id),-1)
         for s in ordered[pos:pos+e.block_length]:
             key=(e.weekday,str(s.id));section[(str(e.section_id),)+key].add(str(e.id));room[(str(e.room_id),)+key].add(str(e.id)) if e.room_id else None
@@ -109,6 +164,8 @@ def fixed_conflicts(version,mode,scope=None):
     seen=defaultdict(list);conflicts=[];emitted=set()
     def entry_detail(entry):return {'id':str(entry.pk),'section':entry.section.name,'course':entry.course_offering.course.code,'course_name':entry.course_offering.course.name,'locked':entry.locked}
     for entry in fixed:
+        if entry.entry_type == 'LIBRARY':
+            continue
         if entry.weekday not in WORKING_DAYS:
             day_name=WEEKDAY_NAMES[entry.weekday] if 0<=entry.weekday<len(WEEKDAY_NAMES) else str(entry.weekday)
             conflicts.append({'code':WEEKEND_ERROR_CODE,'entry_id':str(entry.pk),'weekday':entry.weekday,'day':day_name,'section':entry.section.name,'course':entry.course_offering.course.code,'message':'Classes can only be scheduled Monday through Friday.'})
@@ -259,6 +316,7 @@ def build_candidates(version,requirements,config,profile=None):
     from rooms.models import Room
     from faculty.models import FacultyAvailability
     from rooms.models import RoomAvailability,RoomEligibilityException
+    from scheduling.services.source_reservations import slot_map_for_reservations
     # A timetable must only use its institution's slot templates. Loading every
     # institution's slots multiplies candidate placements and admits invalid slots.
     slots=list(TimeSlot.objects.filter(template__institution=version.timetable.institution).select_related('template').order_by('template_id','order'));by_template=defaultdict(list)
@@ -269,10 +327,13 @@ def build_candidates(version,requirements,config,profile=None):
         for template_slots in by_template.values():
             for index,start in enumerate(template_slots):
                 window=template_slots[index:index+block]
-                if len(window)==block and not any(slot.is_break for slot in window) and all(window[i].order+1==window[i+1].order for i in range(len(window)-1)):
+                if (len(window)==block and not any(slot.is_break for slot in window)
+                    and all(window[i].order+1==window[i+1].order and window[i].end_time==window[i+1].start_time
+                            for i in range(len(window)-1))):
                     windows.append((start,window))
         windows_by_block[block]=windows
     section,faculty,occupied=fixed_occupancy(version,config.get('mode','FILL_GAPS'),config.get('section_ids'));rooms=list(Room.objects.select_related('reserved_program').filter(active=True));sections={str(s.id):s for s in version.timetable.semester.sections.filter(id__in=[r.section_id for r in requirements]).select_related('program','semester__session').prefetch_related('period_delivery_policies','weekly_off_policies')};faculty_ids={str(a.faculty_id) for r in requirements for a in r.faculty};blocked_faculty={(str(a.faculty_id),a.weekday,str(a.time_slot_id)) for a in FacultyAvailability.objects.filter(faculty_id__in=faculty_ids,is_available=False)};blocked_rooms={(str(a.room_id),a.weekday,str(a.time_slot_id)) for a in RoomAvailability.objects.filter(room_id__in=[r.id for r in rooms],status__in=['BLOCKED','MAINTENANCE'])};out=defaultdict(list);diagnostics=[]
+    reserved=slot_map_for_reservations(version, section_ids=config.get('section_ids'))
     existing_preferences=defaultdict(set)
     for entry in version.entries.filter(locked=False,room_id__isnull=False).values('room_id','course_offering_id','weekday','start_slot_id','block_length'):
         existing_preferences[str(entry['room_id'])].add((str(entry['course_offering_id']),entry['weekday'],str(entry['start_slot_id']),entry['block_length']))
@@ -370,6 +431,7 @@ def build_candidates(version,requirements,config,profile=None):
                 continue
             for start,window in windows_by_block[req.block_length]:
                 ids=tuple(str(x.id) for x in window)
+                if any((str(req.section_id),day,slot_id) in reserved for slot_id in ids):continue
                 if any((str(req.section_id),day,s) in section for s in ids) or any((a.faculty_id,day,s) in faculty for a in req.faculty for s in ids):continue
                 if any((a.faculty_id,day,s) in blocked_faculty for a in req.faculty for s in ids):continue
                 delivery_mode='ONLINE' if hybrid and day!=offline_weekday else 'OFFLINE'

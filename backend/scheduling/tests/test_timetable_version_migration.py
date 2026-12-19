@@ -48,6 +48,8 @@ def test_export_import_preserves_ids_assignments_drafts_and_legacy_versions(data
     before = list(TimetableVersion.objects.filter(version_no__lte=5).values_list(
         'id', 'status', 'previous_version_id'))
     package = export_package([str(v6.pk), str(v7.pk)])
+    assert package['versions'][0]['external_predecessor']['id'] == str(v5.pk)
+    assert 'external_predecessor' not in package['versions'][1]
 
     report = import_package(package, apply=True)
 

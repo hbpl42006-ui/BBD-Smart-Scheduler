@@ -31,6 +31,32 @@ class ScheduleEntryFaculty(models.Model):
     class Meta: constraints=[models.UniqueConstraint(fields=['schedule_entry','faculty'],name='unique_entry_faculty')]
 
 
+class TimetableSourceReservation(models.Model):
+    """A source-workbook annotation that reserves a section's actual slot."""
+    class AnnotationType(models.TextChoices):
+        LIB='LIB','LIB - reserved free period'
+
+    id=models.UUIDField(primary_key=True,default=uuid.uuid4,editable=False)
+    version=models.ForeignKey(TimetableVersion,on_delete=models.CASCADE,related_name='source_reservations')
+    section=models.ForeignKey(Section,on_delete=models.PROTECT,related_name='source_reservations')
+    weekday=models.PositiveSmallIntegerField(choices=ScheduleEntry.Weekday.choices)
+    time_slot=models.ForeignKey(TimeSlot,on_delete=models.PROTECT,related_name='source_reservations')
+    annotation_type=models.CharField(max_length=8,choices=AnnotationType.choices,default=AnnotationType.LIB)
+    original_workbook=models.CharField(max_length=512)
+    worksheet=models.CharField(max_length=128)
+    source_cell=models.CharField(max_length=32)
+    source_anchor_cell=models.CharField(max_length=32)
+    source_value=models.CharField(max_length=32,default='LIB')
+    source_period_span=models.PositiveSmallIntegerField(default=1)
+    audit_metadata=models.JSONField(default=dict,blank=True)
+    created_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='timetable_source_reservations')
+    created_at=models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints=[models.UniqueConstraint(fields=['version','section','weekday','time_slot','annotation_type'],name='unique_version_section_source_reservation')]
+        ordering=['section__name','weekday','time_slot__order']
+
+
 class TemporarySchedulePlan(models.Model):
     """A date-bounded overlay on an immutable published timetable version."""
     class EventType(models.TextChoices):
@@ -88,3 +114,24 @@ class GenerationRun(models.Model):
             if stored and stored['input_snapshot'] and any(stored[key]!=getattr(self,key) for key in ('input_snapshot','input_snapshot_version','input_fingerprint')):
                 raise ValidationError('A generation run input snapshot is immutable once recorded.')
         return super().save(*args,**kwargs)
+
+
+class WorkloadRebalancePlan(models.Model):
+    class Status(models.TextChoices):
+        DRAFT='DRAFT','Draft'; APPROVED='APPROVED','Approved'; APPLIED='APPLIED','Applied'; ROLLED_BACK='ROLLED_BACK','Rolled back'; REJECTED='REJECTED','Rejected'
+    id=models.UUIDField(primary_key=True,default=uuid.uuid4,editable=False)
+    timetable=models.ForeignKey(Timetable,on_delete=models.PROTECT,related_name='workload_rebalance_plans')
+    source_version=models.ForeignKey(TimetableVersion,on_delete=models.PROTECT,related_name='workload_rebalance_plans')
+    status=models.CharField(max_length=16,choices=Status.choices,default=Status.DRAFT)
+    input_config=models.JSONField(default=dict)
+    analysis=models.JSONField(default=dict)
+    scenarios=models.JSONField(default=list)
+    selected_scenario_id=models.CharField(max_length=80,blank=True)
+    before_snapshot=models.JSONField(default=list)
+    after_snapshot=models.JSONField(default=list)
+    preflight_result=models.JSONField(default=dict,blank=True)
+    created_by=models.ForeignKey(User,on_delete=models.PROTECT,related_name='created_workload_rebalance_plans')
+    approved_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='approved_workload_rebalance_plans')
+    applied_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='applied_workload_rebalance_plans')
+    rolled_back_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='rolled_back_workload_rebalance_plans')
+    created_at=models.DateTimeField(auto_now_add=True); approved_at=models.DateTimeField(null=True,blank=True); applied_at=models.DateTimeField(null=True,blank=True); rolled_back_at=models.DateTimeField(null=True,blank=True)

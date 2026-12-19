@@ -200,3 +200,182 @@ class CourseOffering(models.Model):
 
     def __str__(self):
         return f"{self.course.code} for {self.section.name}"
+
+
+class CourseOfferingReconciliationPlan(models.Model):
+    """An auditable, explicitly reviewed proposal for master-offering corrections."""
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft / awaiting item decisions'
+        APPLIED = 'APPLIED', 'Applied'
+        ROLLED_BACK = 'ROLLED_BACK', 'Rolled back'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=200)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey('accounts.User', on_delete=models.PROTECT, related_name='course_offering_reconciliation_plans')
+    applied_by = models.ForeignKey('accounts.User', null=True, blank=True, on_delete=models.PROTECT, related_name='applied_course_offering_reconciliation_plans')
+    rolled_back_by = models.ForeignKey('accounts.User', null=True, blank=True, on_delete=models.PROTECT, related_name='rolled_back_course_offering_reconciliation_plans')
+    created_at = models.DateTimeField(auto_now_add=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    rolled_back_at = models.DateTimeField(null=True, blank=True)
+    post_apply_preflight = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class CourseOfferingReconciliationItem(models.Model):
+    class Action(models.TextChoices):
+        DEACTIVATE = 'DEACTIVATE', 'Deactivate (retain master record)'
+
+    class Decision(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    plan = models.ForeignKey(CourseOfferingReconciliationPlan, on_delete=models.CASCADE, related_name='items')
+    offering = models.ForeignKey(CourseOffering, on_delete=models.PROTECT, related_name='reconciliation_items')
+    action = models.CharField(max_length=20, choices=Action.choices)
+    rationale = models.TextField()
+    evidence = models.JSONField(default=dict)
+    before_snapshot = models.JSONField(default=dict)
+    decision = models.CharField(max_length=12, choices=Decision.choices, default=Decision.PENDING)
+    decision_by = models.ForeignKey('accounts.User', null=True, blank=True, on_delete=models.PROTECT, related_name='course_offering_reconciliation_decisions')
+    decision_note = models.TextField(blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['plan', 'offering'], name='unique_reconciliation_plan_offering')]
+        ordering = ['offering__section__name', 'offering__course__code', 'offering__default_class_type']
+
+
+class TimetableRequirementChangePlan(models.Model):
+    """Version-scoped academic requirement review; never edits master offerings."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey('scheduling.TimetableVersion', on_delete=models.PROTECT,
+                                related_name='requirement_change_plans')
+    title = models.CharField(max_length=200)
+    created_by = models.ForeignKey('accounts.User', on_delete=models.PROTECT,
+                                   related_name='created_requirement_change_plans')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    version_fingerprint = models.CharField(max_length=64)
+    status = models.CharField(max_length=24, default='OPEN')
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class TimetableRequirementChangeItem(models.Model):
+    class ChangeType(models.TextChoices):
+        SET_WEEKLY_PERIODS = 'SET_WEEKLY_PERIODS', 'Set weekly periods'
+        EXCLUDE_FOR_VERSION = 'EXCLUDE_FOR_VERSION', 'Exclude for this version'
+
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+        NEEDS_CLARIFICATION = 'NEEDS_CLARIFICATION', 'Needs clarification'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    plan = models.ForeignKey(TimetableRequirementChangePlan, on_delete=models.PROTECT,
+                             related_name='items')
+    version = models.ForeignKey('scheduling.TimetableVersion', on_delete=models.PROTECT,
+                                related_name='requirement_change_items')
+    offering = models.ForeignKey(CourseOffering, on_delete=models.PROTECT,
+                                 related_name='version_requirement_changes')
+    section = models.ForeignKey(Section, on_delete=models.PROTECT,
+                                related_name='version_requirement_changes')
+    change_type = models.CharField(max_length=32, choices=ChangeType.choices)
+    current_weekly_periods = models.PositiveIntegerField()
+    proposed_weekly_periods = models.PositiveIntegerField(null=True, blank=True)
+    activity_type = models.CharField(max_length=20)
+    required_block_size = models.PositiveIntegerField()
+    source_evidence = models.JSONField(default=dict)
+    justification = models.TextField()
+    master_snapshot = models.JSONField(default=dict)
+    version_fingerprint = models.CharField(max_length=64)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.PENDING)
+    reviewer = models.ForeignKey('accounts.User', null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name='reviewed_requirement_change_items')
+    review_note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['section__name', 'offering__course__code', 'created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['version', 'offering'], condition=models.Q(status='APPROVED'),
+                                    name='unique_approved_version_requirement'),
+            models.CheckConstraint(condition=(models.Q(change_type='EXCLUDE_FOR_VERSION') |
+                                              models.Q(proposed_weekly_periods__isnull=False)),
+                                   name='requirement_periods_for_period_change'),
+        ]
+
+
+class TimetableSectionMappingReview(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+        NEEDS_CLARIFICATION = 'NEEDS_CLARIFICATION', 'Needs clarification'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey('scheduling.TimetableVersion', on_delete=models.PROTECT,
+                                related_name='section_mapping_reviews')
+    worksheet = models.CharField(max_length=120)
+    section = models.ForeignKey(Section, on_delete=models.PROTECT, related_name='timetable_mapping_reviews')
+    source_evidence = models.JSONField(default=dict)
+    source_fingerprint = models.CharField(max_length=64, blank=True)
+    section_snapshot = models.JSONField(default=dict)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.PENDING)
+    created_by = models.ForeignKey('accounts.User', on_delete=models.PROTECT,
+                                   related_name='created_section_mapping_reviews')
+    reviewer = models.ForeignKey('accounts.User', null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name='reviewed_section_mapping_reviews')
+    review_note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['version', 'worksheet'], condition=models.Q(status='PENDING'),
+                                    name='unique_pending_version_section_mapping'),
+            models.UniqueConstraint(fields=['version', 'worksheet'], condition=models.Q(status='APPROVED'),
+                                    name='unique_approved_version_section_mapping'),
+        ]
+        ordering = ['worksheet']
+
+
+class TimetableRequirementApprovalEvent(models.Model):
+    """Append-only decision history for requirement and section-mapping reviews."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    requirement_item = models.ForeignKey(TimetableRequirementChangeItem, null=True, blank=True,
+                                         on_delete=models.PROTECT, related_name='approval_events')
+    mapping_review = models.ForeignKey(TimetableSectionMappingReview, null=True, blank=True,
+                                      on_delete=models.PROTECT, related_name='approval_events')
+    actor = models.ForeignKey('accounts.User', on_delete=models.PROTECT,
+                              related_name='academic_requirement_approval_events')
+    action = models.CharField(max_length=32)
+    note = models.TextField()
+    before_state = models.JSONField(default=dict)
+    after_state = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=(models.Q(requirement_item__isnull=False, mapping_review__isnull=True) |
+                       models.Q(requirement_item__isnull=True, mapping_review__isnull=False)),
+            name='academic_decision_event_exactly_one_target')]
+        ordering = ['created_at', 'id']
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValueError('Academic approval events are immutable.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('Academic approval events are immutable.')

@@ -14,6 +14,7 @@ export const canGenerateTimetable = canCreate;
 export const canApplyGeneratedTimetable = canCreate;
 export const canViewGenerationRuns = (role?: Role) => !!role;
 export const canReviewTimetables = (role?: Role) => !!role && ['SUPER_ADMIN','ACADEMIC_ADMIN','HOD_OR_DEAN_APPROVER'].includes(role);
+export const canReviewAcademicReconciliation = (role?: Role) => !!role && ['SUPER_ADMIN','ACADEMIC_ADMIN'].includes(role);
 export const canEditSchedule = canCreate;
 export const canDeleteScheduleEntry = canCreate;
 export const canLockScheduleEntry = canCreate;

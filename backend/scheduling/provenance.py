@@ -32,14 +32,19 @@ def build_input_snapshot(version, config, source_fingerprint):
     faculty_ids.update(member.get('faculty_id') for rule in config.get('offering_rules', []) for member in rule.get('faculty', []) if member.get('faculty_id'))
     slots = TimeSlot.objects.filter(template__institution=timetable.institution)
     slot_ids = list(slots.values_list('id', flat=True))
+    from scheduling.services.source_reservations import reservation_storage_available
+    source_reservations = (_rows(version.source_reservations, ['id','section_id','weekday','time_slot_id','annotation_type','original_workbook','worksheet','source_cell','source_anchor_cell','source_value','source_period_span','audit_metadata'])
+                          if reservation_storage_available() else [])
 
     snapshot = {
         'version': SNAPSHOT_VERSION,
         'source': {'version_id': str(version.pk), 'fingerprint': source_fingerprint},
         'scope': {'institution_id': str(timetable.institution_id), 'session_id': str(timetable.academic_session_id), 'semester_id': str(timetable.semester_id)},
         'locked_source_entries': _rows(version.entries.filter(locked=True), ['id', 'section_id', 'course_offering_id', 'weekday', 'start_slot_id', 'block_length', 'room_id', 'entry_type', 'delivery_mode', 'locked']),
+        'source_reservations': source_reservations,
         'sections': _rows(sections, ['id', 'program_id', 'semester_id', 'year', 'name', 'student_strength', 'delivery_policy', 'offline_weekday']),
         'offerings': _rows(offerings, ['id', 'semester_id', 'section_id', 'course_id', 'weekly_periods', 'default_class_type', 'required_block_size', 'allow_remainder_period', 'room_type_requirement', 'preferred_room_id', 'active']),
+        'effective_version_requirements': __import__('academics.versioned_requirements', fromlist=['get_effective_requirements']).get_effective_requirements(version.pk),
         'courses': _rows(Course.objects.filter(pk__in=offerings.values_list('course_id', flat=True)), ['id', 'code', 'active']),
         'faculty_policy': _rows(Faculty.objects.filter(pk__in=faculty_ids), ['id', 'department_id', 'active', 'max_daily_periods', 'max_weekly_periods']),
         'offering_faculty': _rows(CourseOfferingFaculty.objects.filter(course_offering_id__in=offering_ids), ['id', 'course_offering_id', 'faculty_id', 'role', 'priority']),

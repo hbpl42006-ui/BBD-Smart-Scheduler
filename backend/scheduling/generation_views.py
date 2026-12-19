@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework import serializers
 from rest_framework.permissions import IsAuthenticated
 from scheduling.models import TimetableVersion,GenerationRun
+from scheduling.models import WorkloadRebalancePlan
 from scheduling.services.audit import record
 from scheduling.solver import preflight_generation,run_generation,apply_generation
 from scheduling.solver.service import GenerationApplyError,validate_generation_apply
@@ -13,6 +14,10 @@ from drf_spectacular.utils import extend_schema
 from scheduling.solver_serializers import GenerationConfigSerializer
 import time
 from django.db import connection
+from django.db import transaction
+from accounts.models import Role
+from scheduling.workload_rebalance import (create_rebalance_plan, approve_rebalance_plan,
+                                           apply_rebalance_plan, rollback_rebalance_plan)
 
 class _QueryCounter:
     def __init__(self): self.count = 0
@@ -27,6 +32,72 @@ class GenerationPreflight(APIView):
         from django.shortcuts import get_object_or_404
         result = preflight_generation(get_object_or_404(TimetableVersion, pk=version_id),request.data)
         return Response(result, status=200 if result.get('valid') else 400)
+
+
+def _rebalance_admin(user):
+    return bool(user and user.is_authenticated and (user.is_superuser or user.role in {
+        Role.SUPER_ADMIN, Role.ACADEMIC_ADMIN,
+    }))
+
+
+def _rebalance_plan_data(plan):
+    return {'id': str(plan.pk), 'timetable_id': str(plan.timetable_id),
+            'source_version_id': str(plan.source_version_id), 'status': plan.status,
+            'input_config': plan.input_config, 'analysis': plan.analysis,
+            'scenarios': plan.scenarios, 'selected_scenario_id': plan.selected_scenario_id,
+            'preflight_result': plan.preflight_result, 'created_at': plan.created_at,
+            'approved_at': plan.approved_at, 'applied_at': plan.applied_at,
+            'rolled_back_at': plan.rolled_back_at}
+
+
+class WorkloadRebalancePlanList(APIView):
+    permission_classes=[GenerationPermission]
+    @extend_schema(request=GenerationConfigSerializer, responses={201: serializers.DictField()})
+    @transaction.atomic
+    def post(self, request, version_id):
+        from django.shortcuts import get_object_or_404
+        serializer = GenerationConfigSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        config = dict(serializer.validated_data)
+        config['section_ids'] = [str(item) for item in config.get('section_ids', [])]
+        version = get_object_or_404(TimetableVersion.objects.select_related('timetable'), pk=version_id)
+        plan = create_rebalance_plan(version, config, request.user)
+        record('WORKLOAD_REBALANCE_ANALYZED', request.user, timetable=version.timetable,
+               version=version, entity_type='WorkloadRebalancePlan', entity_id=plan.pk,
+               metadata={'scenario_count': len(plan.scenarios),
+                         'overloaded_faculty_count': plan.analysis.get('summary', {}).get('overloaded_count')})
+        return Response(_rebalance_plan_data(plan), status=201)
+
+
+class WorkloadRebalancePlanDetail(APIView):
+    permission_classes=[GenerationPermission]
+    def get(self, request, plan_id):
+        from django.shortcuts import get_object_or_404
+        return Response(_rebalance_plan_data(get_object_or_404(
+            WorkloadRebalancePlan.objects.select_related('timetable', 'source_version'), pk=plan_id)))
+
+
+class WorkloadRebalancePlanAction(APIView):
+    permission_classes=[GenerationPermission]
+    def post(self, request, plan_id, action):
+        from django.shortcuts import get_object_or_404
+        plan = get_object_or_404(WorkloadRebalancePlan, pk=plan_id)
+        if action in {'approve', 'apply', 'rollback'} and not _rebalance_admin(request.user):
+            return Response({'detail': 'Administrator approval is required for workload changes.'}, status=403)
+        try:
+            if action == 'approve':
+                plan = approve_rebalance_plan(plan.pk, str(request.data.get('scenario_id', '')), request.user)
+            elif action == 'apply':
+                plan = apply_rebalance_plan(plan.pk, request.user)
+            elif action == 'rollback':
+                plan = rollback_rebalance_plan(plan.pk, request.user)
+            else:
+                return Response({'detail': 'Unsupported action.'}, status=404)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=409)
+        return Response(_rebalance_plan_data(plan))
+
+
 class GenerationRunList(APIView):
     permission_classes=[GenerationPermission]
     @extend_schema(responses=GenerationRunSerializer(many=True))

@@ -4,8 +4,14 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from academics.models import Course, CourseOffering
 from faculty.models import CourseOfferingFaculty
 from rooms.models import Room
-from rooms.services.eligibility import room_eligibility_error, room_satisfies_requirement
+from rooms.services.eligibility import (
+    CLASSROOM_OR_COMPUTER_LAB_REQUIREMENT,
+    normalize_room_type_requirement,
+    room_eligibility_error,
+    room_satisfies_requirement,
+)
 from scheduling.test_scheduling import client, data
+from scheduling.models import TimetableSourceReservation
 
 
 def preview(client, data, course_code, room_code):
@@ -55,6 +61,19 @@ def test_import_rejects_unrelated_course_in_room105(client, data, room105):
     assert response.data['errors'][0]['code'] == 'FIXED_ROOM_RESERVED'
 
 
+def test_excel_import_rejects_row_that_occupies_reserved_lib(client,data):
+    CourseOfferingFaculty.objects.create(course_offering=data['offering'],faculty=data['faculty'])
+    TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=0,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='A',source_cell='C7',source_anchor_cell='C7')
+    response=preview(client,data,'CS101','R101')
+    assert response.data['invalid']==1
+    assert response.data['errors'][0]['code']=='RESERVED_LIB_SLOT_OCCUPIED'
+    committed=client.post(f"/api/versions/{data['version'].pk}/imports/timetable/commit/",
+        {'file':SimpleUploadedFile('timetable.csv',b'Section,Course Code,Employee Code,Day,Time Slot,Room No.\nA,CS101,F001,Monday,9:00-10:00,R101\n',content_type='text/csv')},format='multipart')
+    assert committed.status_code==400
+    assert not data['version'].entries.exists()
+
+
 def test_room_type_requirement_stays_enforced_and_can_be_corrected(data):
     room = data['room']
     offering = data['offering']
@@ -75,6 +94,29 @@ def test_practical_is_activity_marker_not_a_strict_lab_requirement(data):
     assert room_satisfies_requirement(data['room'], 'PRACTICAL')
     assert room_satisfies_requirement(lab, 'COMPUTER_LAB')
     assert not room_satisfies_requirement(data['room'], 'COMPUTER_LAB')
+
+
+def test_explicit_classroom_or_computer_lab_policy_is_narrow(data):
+    computer_lab = Room.objects.create(
+        code='COMP602', building='Engineering', floor='6', capacity=70,
+        room_type='COMPUTER_LAB',
+    )
+    electrical_lab = Room.objects.create(
+        code='ELEC601', building='Engineering', floor='6', capacity=70,
+        room_type='ELECTRICAL_LAB',
+    )
+    requirement = 'CLASSROOM_OR_COMPUTER_LAB'
+
+    assert normalize_room_type_requirement(requirement) == CLASSROOM_OR_COMPUTER_LAB_REQUIREMENT
+    assert room_satisfies_requirement(data['room'], requirement)  # fixture room is CLASSROOM
+    assert room_satisfies_requirement(computer_lab, requirement)
+    assert not room_satisfies_requirement(electrical_lab, requirement)
+
+    offering = data['offering']
+    offering.room_type_requirement = requirement
+    assert room_eligibility_error(data['room'], offering, data['section']) is None
+    assert room_eligibility_error(computer_lab, offering, data['section']) is None
+    assert room_eligibility_error(electrical_lab, offering, data['section'])['code'] == 'ROOM_TYPE_MISMATCH'
 
 
 def test_import_room_type_requires_evidence_based_offering_correction(client, data):
@@ -140,6 +182,18 @@ def test_import_rejects_ambiguous_activity_instead_of_selecting_first(client, da
     assert response.data['errors'][0]['code'] == 'COURSE_OFFERING_ACTIVITY_MISMATCH'
 
 
+def test_import_rejects_library_as_non_teaching_source_annotation(data):
+    from scheduling.services.timetable_import import parse
+
+    result, _ = parse(data['version'], [{
+        'Section': 'A', 'Course Code': 'CS101', 'Employee Code': 'F001',
+        'Day': 'Monday', 'Time Slot': '09:00-10:00', 'Room No.': 'R101',
+        'Entry Type': 'LIBRARY',
+    }])
+    assert result['invalid'] == 1
+    assert result['errors'][0]['code'] == 'NON_TEACHING_SOURCE_ANNOTATION'
+
+
 def test_import_rejects_incomplete_practical_block(client, data):
     data['offering'].default_class_type = 'PRACTICAL'
     data['offering'].required_block_size = 2
@@ -155,6 +209,29 @@ def test_import_rejects_incomplete_practical_block(client, data):
     assert response.status_code == 200
     assert response.data['valid'] == 0 and response.data['invalid'] == 1
     assert response.data['errors'][0]['code'] == 'PRACTICAL_BLOCK_INCOMPLETE'
+
+
+def test_import_honors_explicit_offering_remainder_permission(client, data):
+    data['offering'].default_class_type = 'PRACTICAL'
+    data['offering'].required_block_size = 2
+    data['offering'].allow_remainder_period = True
+    data['offering'].room_type_requirement = 'CLASSROOM'
+    data['offering'].save(update_fields=[
+        'default_class_type', 'required_block_size', 'allow_remainder_period',
+        'room_type_requirement',
+    ])
+    CourseOfferingFaculty.objects.create(course_offering=data['offering'], faculty=data['faculty'])
+    body = (b'Section,Course Code,Employee Code,Day,Time Slot,Room No.,Entry Type\n'
+            b'A,CS101,F001,Monday,9:00-10:00,R101,PRACTICAL\n')
+
+    response = client.post(
+        f'/api/versions/{data["version"].pk}/imports/timetable/preview/',
+        {'file': SimpleUploadedFile('approved-remainder.csv', body, content_type='text/csv')},
+        format='multipart',
+    )
+
+    assert response.status_code == 200
+    assert response.data['valid'] == 1 and response.data['invalid'] == 0
 
 
 def test_import_accepts_row_wise_practical_when_periods_form_same_room_block(client, data):

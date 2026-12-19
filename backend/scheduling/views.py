@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
-from scheduling.models import Timetable,TimetableVersion,ScheduleEntry,ScheduleEntryFaculty
+from scheduling.models import Timetable,TimetableVersion,ScheduleEntry,ScheduleEntryFaculty,TimetableSourceReservation
 from scheduling.serializers import TimetableSerializer,TimetableVersionSerializer,ScheduleEntrySerializer
 from scheduling.services.validation import validate_entry,validate_version
 from common.permissions import RolePermission
@@ -58,6 +58,7 @@ class VersionList(APIView):
             if source:
                 for entry in source.entries.all():
                     clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note); clone.faculty_assignments.set(entry.faculty_assignments.all())
+                clone_source_reservations(source,version)
             record('VERSION_CLONED' if source else 'VERSION_CREATED',request.user,timetable=timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk,metadata={'source_version':str(source.pk)} if source else {'initial_draft':True})
         return Response(TimetableVersionSerializer(version).data,status=201)
 class EntryList(APIView):
@@ -101,6 +102,49 @@ class ValidateEntry(APIView):
         current_entry_id=request.data.get('id') or request.data.get('exclude_entry_id')
         conflicts=validate_entry(version,request.data,current_entry_id)
         return Response({'valid':not conflicts,'conflicts':conflicts})
+
+class SourceReservationView(APIView):
+    permission_classes=[IsAuthenticated]
+    def get(self,request,version_id):
+        if not _can(request,{Role.SUPER_ADMIN,Role.ACADEMIC_ADMIN,Role.TIMETABLE_COORDINATOR,Role.HOD_OR_DEAN_APPROVER}):
+            return Response({'detail':'You do not have permission to view source reservations.'},403)
+        from scheduling.services.source_reservations import reservation_storage_available
+        if not reservation_storage_available():return Response([])
+        rows=TimetableSourceReservation.objects.filter(version_id=version_id).select_related('section','time_slot').order_by('section__name','weekday','time_slot__order')
+        return Response([{'id':str(row.pk),'section_id':str(row.section_id),'section':row.section.name,
+            'weekday':row.weekday,'time_slot_id':str(row.time_slot_id),'time_slot':row.time_slot.label,
+            'annotation_type':row.annotation_type,'workbook':row.original_workbook,'worksheet':row.worksheet,
+            'source_cell':row.source_cell,'source_anchor_cell':row.source_anchor_cell,
+            'source_value':row.source_value,'source_period_span':row.source_period_span,
+            'audit_metadata':row.audit_metadata} for row in rows])
+
+    def post(self,request,version_id,action):
+        if not _can(request,{Role.SUPER_ADMIN,Role.ACADEMIC_ADMIN}):
+            return Response({'detail':'Academic administrator authorization is required.'},403)
+        version=TimetableVersion.objects.select_related('timetable').filter(pk=version_id).first()
+        if not version:return Response({'detail':'Timetable version not found.'},404)
+        source=request.FILES.get('source_file')
+        if source is None:return Response({'detail':'Upload the official workbook as source_file.'},400)
+        from scheduling.services.lib_reservation_import import preview_lib_reservations,commit_lib_reservations
+        try:
+            preview=preview_lib_reservations(version,source,source.name)
+            if action=='preview':
+                preview.pop('_insert_rows',None)
+                return Response(preview)
+            if action!='commit' or str(request.data.get('confirm_commit','')).casefold() not in {'true','1','yes'}:
+                return Response({'detail':'Commit requires confirm_commit=true on the dedicated commit endpoint.'},400)
+            if preview['existing_entry_conflicts'] and str(request.data.get('acknowledge_existing_conflicts','')).casefold() not in {'true','1','yes'}:
+                return Response({'detail':'Explicitly acknowledge existing entry conflicts; they will not be changed.','preview':{k:v for k,v in preview.items() if k!='_insert_rows'}},409)
+            created=commit_lib_reservations(version,preview,request.user,str(request.data.get('approval_note','')))
+            record('SOURCE_RESERVATIONS_COMMITTED',request.user,timetable=version.timetable,version=version,
+                   entity_type='TimetableSourceReservation',entity_id=version.pk,
+                   metadata={'annotation_type':'LIB','created_count':len(created),
+                             'workbook':source.name,'workbook_sha256':preview['workbook_sha256'],
+                             'approval_note':str(request.data.get('approval_note','')).strip(),
+                             'existing_entry_conflict_count':len(preview['existing_entry_conflicts'])})
+            return Response({'created_count':len(created),'existing_entry_conflicts':preview['existing_entry_conflicts']},status=201)
+        except (ValueError, OSError) as exc:
+            return Response({'detail':str(exc)},400)
 class EntryLock(APIView):
     permission_classes=[IsAuthenticated]
     def post(self,request,entry_id):
@@ -342,8 +386,21 @@ class CreateDraft(APIView):
             for entry in source.entries.all():
                 clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note)
                 ScheduleEntryFaculty.objects.bulk_create([ScheduleEntryFaculty(schedule_entry=clone,faculty=a.faculty,role=a.role) for a in entry.faculty_assignments.all()])
+            clone_source_reservations(source,version)
             record('TIMETABLE_DRAFT_CREATED',request.user,timetable=source.timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk,metadata={'source_version_id':str(source.pk),'new_version_id':str(version.pk),'source_version_number':source.version_no,'new_version_number':version.version_no})
         return Response(TimetableVersionSerializer(version).data,status=201)
+
+def clone_source_reservations(source, target):
+    from scheduling.services.source_reservations import reservation_storage_available
+    if not reservation_storage_available():return
+    rows=TimetableSourceReservation.objects.filter(version=source)
+    TimetableSourceReservation.objects.bulk_create([TimetableSourceReservation(
+        version=target,section=row.section,weekday=row.weekday,time_slot=row.time_slot,
+        annotation_type=row.annotation_type,original_workbook=row.original_workbook,
+        worksheet=row.worksheet,source_cell=row.source_cell,source_anchor_cell=row.source_anchor_cell,
+        source_value=row.source_value,source_period_span=row.source_period_span,
+        audit_metadata={**row.audit_metadata,'cloned_from_version':str(source.pk)},created_by=row.created_by)
+        for row in rows])
 
 class VersionCompare(APIView):
     permission_classes=[IsAuthenticated]

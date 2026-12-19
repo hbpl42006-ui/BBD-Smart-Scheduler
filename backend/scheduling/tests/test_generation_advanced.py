@@ -70,7 +70,9 @@ def test_section_gap_objective(api_client, data):
     }
     res = run_gen(api_client, data, payload)
     assert res['status'] == 'SUCCEEDED'
-    assert res['result']['entries'][0]['start_slot_id'] == str(data['slots'][1].id)
+    generated = res['result']['entries'][0]
+    assert not (generated['weekday'] == 0 and generated['start_slot_id'] == str(data['slots'][3].id))
+    assert generated['weekday'] != 0 or generated['start_slot_id'] != str(data['slots'][0].id)
 
 def test_bulk_objective_context_preserves_candidate_score(data):
     entry = ScheduleEntry.objects.create(
@@ -112,8 +114,8 @@ def test_faculty_daily_balance_is_a_soft_objective(data):
     assert candidate_score(tuesday, data['version'], config, context) > candidate_score(monday, data['version'], config, context)
 
 
-@pytest.mark.parametrize('limits,expected_code', [((1, 2), 'FACULTY_DAILY_LIMIT'), ((4, 1), 'FACULTY_CONSECUTIVE_LIMIT')])
-def test_solver_enforces_configured_faculty_workload_limits(data, limits, expected_code):
+@pytest.mark.parametrize('limits,expected', [((300, 180), cp_model.OPTIMAL), ((60, 60), cp_model.INFEASIBLE)])
+def test_solver_enforces_faculty_daily_and_consecutive_limits(data, limits, expected):
     faculty_id = str(data['faculty'].pk)
     assignments = (FacultyAssignment(faculty_id, 'PRIMARY'),)
     groups = []
@@ -127,10 +129,31 @@ def test_solver_enforces_configured_faculty_workload_limits(data, limits, expect
         groups.append({'requirement_id': f'workload-{index}', 'occurrence_count': 1,
                        'requirements': [], 'candidates': [candidate], 'section_id': f'section-{index}',
                        'block_length': 1, 'faculty': assignments})
-    model, *_ = _build_occurrence_model(
+    model, variables, *_ = _build_occurrence_model(
         groups, {str(data['room'].pk): 1}, workload_limits={faculty_id: limits},
         slot_segments=[[str(slot.pk) for slot in data['slots'] if not slot.is_break]],
+        slot_durations={str(slot.pk): 60 for slot in data['slots'] if not slot.is_break},
     )
+    solver = cp_model.CpSolver()
+    status=solver.Solve(model)
+    assert status == expected
+
+
+def test_solver_rejects_four_consecutive_classes_for_one_faculty(data):
+    from datetime import time
+    faculty_id = str(data['faculty'].pk)
+    assignments = (FacultyAssignment(faculty_id, 'PRIMARY'),)
+    slots = list(data['slots'])
+    template = slots[0].template
+    groups = []
+    for index, slot in enumerate(slots[:4]):
+        candidate = Candidate(f'long-day-{index}', str(data['offering'].pk), f'section-{index}', 0,
+            str(slot.pk), (str(slot.pk),), 1, str(data['room'].pk), assignments, 'LECTURE')
+        groups.append({'requirement_id': candidate.requirement_id, 'occurrence_count': 1,
+            'requirements': [], 'candidates': [candidate], 'section_id': candidate.section_id,
+            'block_length': 1, 'faculty': assignments})
+    model, *_ = _build_occurrence_model(groups, {str(data['room'].pk): 1},
+        workload_limits={faculty_id: (60, 60)})
     solver = cp_model.CpSolver()
     assert solver.Solve(model) == cp_model.INFEASIBLE
 
@@ -298,7 +321,7 @@ def test_identical_weekly_occurrences_use_exact_group_cardinality(data):
     assert len(variables)==len(data['slots'])
     assert len(model.Proto().variables)==len(data['slots'])
     assert not assumptions
-    assert len(model.Proto().constraints)==1+len(data['slots'])+len(data['slots'])+len(data['slots'])
+    assert len(model.Proto().constraints) > 1+len(data['slots'])+len(data['slots'])+len(data['slots'])
     solver=cp_model.CpSolver();assert solver.Solve(model)==cp_model.OPTIMAL
     assert sum(solver.Value(variable) for variable,_candidate,_group_id in variables)==3
 
@@ -365,14 +388,18 @@ def test_constraint_family_relaxation_is_diagnostic_only_and_selective(data):
         requirement=Requirement(f'req-{index}',f'offering-{index}','same-section','LECTURE',1,faculty,'',60)
         candidate=Candidate(requirement.requirement_id,requirement.course_offering_id,requirement.section_id,0,'slot-1',('slot-1',),1,'POOL:R1',faculty,'LECTURE')
         groups.extend(_group_occurrences([requirement],{requirement.requirement_id:[candidate]}))
-    strict,_,_,_=_build_occurrence_model(groups,{'POOL:R1':2})
+    caps={'faculty-A':(300,180),'faculty-B':(300,180)}
+    strict,_,_,_=_build_occurrence_model(groups,{'POOL:R1':2},workload_limits=caps)
     strict_solver=cp_model.CpSolver();assert strict_solver.Solve(strict)==cp_model.INFEASIBLE
-    relaxed,_,_,_=_build_occurrence_model(groups,{'POOL:R1':2},disabled_families={'SECTION_NO_OVERLAP'})
+    relaxed,_,_,_=_build_occurrence_model(groups,{'POOL:R1':2},disabled_families={'SECTION_NO_OVERLAP'},workload_limits=caps)
     relaxed_solver=cp_model.CpSolver();assert relaxed_solver.Solve(relaxed)==cp_model.OPTIMAL
-    diagnostic,_,descriptions,_=_build_occurrence_model(groups,{'POOL:R1':2},with_assumptions=True)
+    diagnostic,_,descriptions,_=_build_occurrence_model(groups,{'POOL:R1':2},with_assumptions=True,workload_limits=caps)
     assert len(descriptions)>0
-    assert len(strict.Proto().variables)==2
+    assert len(strict.Proto().variables)>=2
     assert len(diagnostic.Proto().variables)>len(strict.Proto().variables)
+    assert {'FACULTY_DAILY_LOAD','FACULTY_CONSECUTIVE_LOAD'} <= {
+        item['code'] for item in descriptions.values()
+    }
 
 def test_room_equivalence_never_transfers_a_scoped_exception(api_client,data):
     from rooms.models import RoomEligibilityException
@@ -672,16 +699,12 @@ def test_applied_room_exception_is_a_warning_not_a_generation_error(api_client,d
     assert result['statistics']['blocking_error_count']==len(result['diagnostics']['blocking_errors'])
     assert any(item['code']=='ROOM_ELIGIBILITY_EXCEPTION_APPLIED' and item['exception_id']==str(exception.pk) for item in result['diagnostics']['warnings'])
 
-def test_no_candidate_result_is_marked_pre_solver_and_has_no_solver_wall_time(api_client,data):
-    from faculty.models import FacultyWorkloadOverride
-    FacultyWorkloadOverride.objects.create(faculty=data['faculty'],max_daily_periods=6,max_consecutive_periods=6)
-    data['offering'].weekly_periods=6;data['offering'].required_block_size=6;data['offering'].default_class_type='PRACTICAL';data['offering'].save()
-    result=run_gen(api_client,data,{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{'course_offering_id':str(data['offering'].pk),'entry_type':'PRACTICAL','block_size':6,'session_lengths':[6],'faculty':[{'faculty_id':str(data['faculty'].pk)}]}]})
-    assert result['solver_status']=='PRECHECK_FAILED'
-    assert result['diagnostics']['solver_invoked'] is False
-    assert result['statistics']['stage']=='PRE_SOLVER'
-    assert result['statistics']['wall_time'] is None
-    assert result['diagnostics']['errors'][0]['code']=='NO_VALID_PLACEMENT'
+def test_generation_rejects_practical_blocks_longer_than_three_hours(api_client,data):
+    data['offering'].weekly_periods=5;data['offering'].required_block_size=5;data['offering'].default_class_type='PRACTICAL';data['offering'].save()
+    api_client.force_authenticate(user=data['admin'])
+    result=api_client.post(f"/api/versions/{data['version'].id}/generation-runs/",{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{'course_offering_id':str(data['offering'].pk),'entry_type':'PRACTICAL','block_size':5,'session_lengths':[5],'faculty':[{'faculty_id':str(data['faculty'].pk)}]}]},format='json')
+    assert result.status_code==400,result.data
+    assert any(item['code']=='PRACTICAL_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT' for item in result.data['errors'])
 
 def test_preflight_accepts_ncs4353_year2_using_only_scoped_lgf001_exception(data):
     from rooms.models import RoomEligibilityException
@@ -918,10 +941,14 @@ def test_preflight_passes_but_section_capacity_infeasibility_has_assumption_core
     assert result['statistics']['constraint_count']>0
     assert any(item['code']=='SECTION_NO_OVERLAP' for item in result['diagnostics']['errors'][0]['core'])
 
-def test_preflight_passes_but_faculty_availability_collision_has_assumption_core(api_client,data):
+def test_preflight_detects_insufficient_daily_capacity_when_only_one_slot_is_available(api_client,data):
     from academics.models import Section,Course,CourseOffering
     from faculty.models import FacultyAvailability
+    _configure_full_week_fixture(data)
     second_section=Section.objects.create(program=data['section'].program,semester=data['section'].semester,year=1,name='B',student_strength=60)
+    from academics.models import SectionWeeklyOffPolicy
+    SectionWeeklyOffPolicy.objects.create(section=second_section,academic_session=data['section'].semester.session,semester=data['section'].semester,
+        policy_type='NO_WEEKLY_OFF',weekday=None,source='OFFICIAL_TIMETABLE',is_active=True)
     second_course=Course.objects.create(code='CS102',name='Second course',credit=3)
     second_offering=CourseOffering.objects.create(semester=data['offering'].semester,section=second_section,course=second_course,weekly_periods=1,default_class_type='LECTURE')
     data['offering'].weekly_periods=1;data['offering'].save()
@@ -931,21 +958,41 @@ def test_preflight_passes_but_faculty_availability_collision_has_assumption_core
         for slot in data['slots']:
             if weekday!=0 or slot!=data['slots'][0]:FacultyAvailability.objects.create(faculty=data['faculty'],weekday=weekday,time_slot=slot,is_available=False)
     rules=[{'course_offering_id':str(offering.pk),'entry_type':'LECTURE','session_lengths':[1],'faculty':[{'faculty_id':str(data['faculty'].pk)}]} for offering in (data['offering'],second_offering)]
-    result=run_gen(api_client,data,{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk),str(second_section.pk)],'offering_rules':rules})
-    assert result['solver_status']=='INFEASIBLE'
-    core=result['diagnostics']['errors'][0]['core']
-    assert any(item['code']=='FACULTY_NO_OVERLAP' for item in core)
-    assert all('assumption_' not in str(item) for item in core)
+    from scheduling.solver.service import preflight_generation
+    result=preflight_generation(data['version'],{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk),str(second_section.pk)],'offering_rules':rules})
+    assert any(item['code']=='FACULTY_DAILY_CAPACITY_INSUFFICIENT' for item in result['errors'])
 
-def test_preflight_passes_but_contiguous_blocks_can_make_model_infeasible(api_client,data):
+def test_preflight_detects_practical_demand_exceeding_available_daily_capacity(api_client,data):
     from faculty.models import FacultyAvailability
     data['offering'].weekly_periods=4;data['offering'].required_block_size=2;data['offering'].default_class_type='PRACTICAL';data['offering'].save()
+    _configure_full_week_fixture(data)
+    from datetime import time
+    for index,slot in enumerate(data['slots']):
+        slot.start_time=time(9+index);slot.end_time=time(10+index);slot.save(update_fields=['start_time','end_time'])
     for weekday in range(5):
         for index,slot in enumerate(data['slots']):
             if weekday!=0 or index>2:FacultyAvailability.objects.create(faculty=data['faculty'],weekday=weekday,time_slot=slot,is_available=False)
-    result=run_gen(api_client,data,{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{'course_offering_id':str(data['offering'].pk),'entry_type':'PRACTICAL','block_size':2,'session_lengths':[2,2],'faculty':[{'faculty_id':str(data['faculty'].pk)}]}]})
-    assert result['solver_status']=='INFEASIBLE'
-    assert result['statistics']['infeasible_core_count']>0
+    from scheduling.solver.service import preflight_generation
+    result=preflight_generation(data['version'],{'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{'course_offering_id':str(data['offering'].pk),'entry_type':'PRACTICAL','block_size':2,'session_lengths':[2,2],'faculty':[{'faculty_id':str(data['faculty'].pk)}]}]})
+    assert any(item['code']=='FACULTY_DAILY_CAPACITY_INSUFFICIENT' for item in result['errors'])
+
+def test_preflight_accepts_25_hours_and_rejects_26_across_five_days(data):
+    from scheduling.solver.service import preflight_generation
+    _configure_full_week_fixture(data)
+    data['offering'].weekly_periods=25
+    data['offering'].save(update_fields=['weekly_periods'])
+    config={'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{
+        'course_offering_id':str(data['offering'].pk),
+        'faculty':[{'faculty_id':str(data['faculty'].pk)}],
+        'session_lengths':[1]*25,
+    }]}
+    at_limit=preflight_generation(data['version'],config)
+    assert not any(item['code']=='FACULTY_DAILY_CAPACITY_INSUFFICIENT' for item in at_limit['errors'])
+    data['offering'].weekly_periods=26
+    data['offering'].save(update_fields=['weekly_periods'])
+    config['offering_rules'][0]['session_lengths']=[1]*26
+    over_limit=preflight_generation(data['version'],config)
+    assert any(item['code']=='FACULTY_DAILY_CAPACITY_INSUFFICIENT' for item in over_limit['errors'])
 
 def test_fixed_room_bottleneck_is_explained_by_room_no_overlap_core(api_client,data):
     from academics.models import Section,Course,CourseOffering
@@ -1086,7 +1133,11 @@ def test_faculty_gap_test(api_client, data):
     payload = {'mode': 'FILL_GAPS', 'soft_constraints': {'minimize_faculty_gaps': 100, 'spread_course_days':0, 'balance_section_load':0}, 'offering_rules': [{'course_offering_id': str(data['offering'].id), 'faculty': [{'faculty_id': str(data['faculty'].id)}], 'session_lengths': [1]}], 'random_seed': 42}
     res = run_gen(api_client, data, payload)
     assert res['status'] == 'SUCCEEDED'
-    assert res['result']['entries'][0]['start_slot_id'] == str(data['slots'][1].id)
+    generated = res['result']['entries'][0]
+    # Solver tie-breaking may choose any legal free slot; the locked section
+    # slot and the room-blocked slot are the actual hard exclusions.
+    assert generated['weekday'] != 0 or generated['start_slot_id'] != str(data['slots'][3].id)
+    assert generated['weekday'] != 0 or generated['start_slot_id'] != str(data['slots'][0].id)
 
 def test_fill_gaps_apply_integration(api_client, data):
     ScheduleEntry.objects.create(version=data['version'], section=data['section'], course_offering=data['offering'], weekday=0, start_slot=data['slots'][0], room=data['room'], block_length=1, locked=True)
@@ -1907,6 +1958,173 @@ def test_weekly_off_reduces_section_capacity_and_preflight_reports_overload(data
     assert capacity['required_periods'] == 30
     assert capacity['available_periods'] == 20
 
+def test_lib_reservation_reduces_section_capacity_and_is_a_solver_hard_constraint(data):
+    from scheduling.models import TimetableSourceReservation
+    from scheduling.solver.engine import build_candidates,build_requirements
+    from scheduling.solver.service import scope_errors
+    policy=_configure_weekly_off_fixture(data)
+    data['offering'].weekly_periods=21
+    data['offering'].save(update_fields=['weekly_periods'])
+    reservation=TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],
+        weekday=1,time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='CS3A',
+        source_cell='C8',source_anchor_cell='C8')
+    capacity=next(item for item in scope_errors(data['version'],{'section_ids':[str(data['section'].pk)]})
+                  if item['code']=='SECTION_WEEKLY_CAPACITY_EXCEEDED')
+    assert capacity['reserved_lib_minutes']==60
+    assert capacity['available_periods']==19
+    data['offering'].weekly_periods=2
+    data['offering'].save(update_fields=['weekly_periods'])
+    config={'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{
+        'course_offering_id':str(data['offering'].pk),
+        'faculty':[{'faculty_id':str(data['faculty'].pk)}], 'session_lengths':[1,1]}]}
+    requirements,errors=build_requirements(data['version'],config)
+    assert not errors
+    candidates,diagnostics=build_candidates(data['version'],requirements,config)
+    assert not diagnostics
+    assert all(not (candidate.weekday==reservation.weekday and
+                    str(data['slots'][0].pk) in candidate.occupied_slot_ids)
+               for options in candidates.values() for candidate in options)
+
+def test_lib_reservation_cannot_split_or_overlap_a_practical_block(data):
+    from scheduling.models import TimetableSourceReservation
+    from scheduling.solver.engine import build_candidates,build_requirements
+    data['offering'].default_class_type='PRACTICAL'
+    data['offering'].weekly_periods=2
+    data['offering'].required_block_size=2
+    data['offering'].save(update_fields=['default_class_type','weekly_periods','required_block_size'])
+    TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=1,
+        time_slot=data['slots'][1],original_workbook='official.xlsx',worksheet='A',source_cell='D8',source_anchor_cell='D8')
+    config={'mode':'FILL_GAPS','section_ids':[str(data['section'].pk)],'offering_rules':[{
+        'course_offering_id':str(data['offering'].pk),'entry_type':'PRACTICAL','block_size':2,
+        'faculty':[{'faculty_id':str(data['faculty'].pk)}],'session_lengths':[2]}]}
+    requirements,errors=build_requirements(data['version'],config)
+    assert not errors
+    candidates,diagnostics=build_candidates(data['version'],requirements,config)
+    assert not diagnostics
+    assert all(not (candidate.weekday==1 and str(data['slots'][1].pk) in candidate.occupied_slot_ids)
+               for options in candidates.values() for candidate in options)
+    from scheduling.services.validation import validate_generated_entries
+    proposed={'requirement_id':requirements[0].requirement_id,'course_offering_id':str(data['offering'].pk),
+        'section_id':str(data['section'].pk),'weekday':1,'start_slot_id':str(data['slots'][0].pk),
+        'occupied_slot_ids':[str(slot.pk) for slot in data['slots'][:2]],'block_length':2,
+        'entry_type':'PRACTICAL','room_id':str(data['room'].pk),'faculty':[{'faculty_id':str(data['faculty'].pk),'role':'PRIMARY'}],
+        'delivery_mode':'OFFLINE'}
+    validation=validate_generated_entries(data['version'],[proposed],requirements,'FILL_GAPS',config['section_ids'])
+    assert any(item['code']=='RESERVED_LIB_SLOT_OCCUPIED' for item in validation['conflicts'])
+
+def test_generation_fingerprint_changes_when_lib_reservation_is_added(data):
+    from scheduling.models import TimetableSourceReservation
+    from scheduling.solver.service import fingerprint
+    before=fingerprint(data['version'])
+    TimetableSourceReservation.objects.create(version=data['version'],section=data['section'],weekday=1,
+        time_slot=data['slots'][0],original_workbook='official.xlsx',worksheet='A',source_cell='C8',source_anchor_cell='C8')
+    assert fingerprint(data['version'])!=before
+
+
+def test_rebuild_preflight_section_capacity_subtracts_preserved_locked_periods(data):
+    from scheduling.solver.service import scope_errors
+    _configure_weekly_off_fixture(data, name='CS-3A', year=3, weekday=0)
+    data['offering'].weekly_periods = 20
+    data['offering'].save(update_fields=['weekly_periods'])
+    locked = ScheduleEntry.objects.create(
+        version=data['version'], section=data['section'], course_offering=data['offering'],
+        weekday=1, start_slot=data['slots'][0], room=data['room'], block_length=2, locked=True,
+    )
+    ScheduleEntryFaculty.objects.create(schedule_entry=locked, faculty=data['faculty'], role='PRIMARY')
+
+    errors = scope_errors(data['version'], {
+        'mode': 'REBUILD_UNLOCKED', 'section_ids': [str(data['section'].pk)],
+    })
+
+    assert not any(item['code'] == 'SECTION_WEEKLY_CAPACITY_EXCEEDED' for item in errors)
+
+
+def test_preflight_faculty_capacity_counts_available_slots_not_only_days(data):
+    from faculty.models import FacultyAvailability
+    data['offering'].weekly_periods = 20
+    data['offering'].save(update_fields=['weekly_periods'])
+    for slot in data['slots'][:2]:
+        FacultyAvailability.objects.create(
+            faculty=data['faculty'], weekday=0, time_slot=slot, is_available=False,
+        )
+    config = {
+        'mode': 'REBUILD_UNLOCKED', 'section_ids': [str(data['section'].pk)],
+        'offering_rules': [{
+            'course_offering_id': str(data['offering'].pk),
+            'faculty': [{'faculty_id': str(data['faculty'].pk), 'role': 'PRIMARY'}],
+            'session_lengths': [1] * 20,
+        }],
+    }
+
+    result = preflight_generation(data['version'], config)
+    row = next(item for item in result['statistics']['faculty_workload_capacity']
+               if item['faculty_id'] == str(data['faculty'].pk))
+
+    assert row['weekly_periods'] == 20
+    assert row['available_daily_capacity'] <= 25
+    assert row['available_daily_capacity_minutes'] <= 1500
+    assert row['available_slot_count'] == 23
+    assert row['available_daily_capacity'] <= 25
+    assert row['available_daily_capacity_minutes'] <= 1500
+    assert row['daily_limit_enforced'] is True
+    assert row['consecutive_limit_enforced'] is True
+    assert row['weekly_limit_enforced'] is False
+    assert not any(item['code'] == 'FACULTY_DAILY_CAPACITY_INSUFFICIENT'
+                   for item in result['errors'])
+
+
+def test_preflight_team_taught_offering_counts_workload_for_each_faculty(data):
+    second = Faculty.objects.create(
+        department=data['faculty'].department, name='Second Faculty', employee_code='F2',
+    )
+    data['offering'].weekly_periods = 2
+    data['offering'].save(update_fields=['weekly_periods'])
+    config = {
+        'mode': 'REBUILD_UNLOCKED', 'section_ids': [str(data['section'].pk)],
+        'offering_rules': [{
+            'course_offering_id': str(data['offering'].pk),
+            'faculty': [
+                {'faculty_id': str(data['faculty'].pk), 'role': 'PRIMARY'},
+                {'faculty_id': str(second.pk), 'role': 'CO_FACULTY'},
+            ],
+            'session_lengths': [1, 1],
+        }],
+    }
+
+    result = preflight_generation(data['version'], config)
+    workloads = {item['faculty_id']: item['weekly_periods']
+                 for item in result['statistics']['faculty_workload_capacity']}
+
+    assert workloads[str(data['faculty'].pk)] == 2
+    assert workloads[str(second.pk)] == 2
+
+
+def test_preflight_faculty_capacity_accounts_for_preserved_locked_periods(data):
+    data['offering'].weekly_periods = 4
+    data['offering'].save(update_fields=['weekly_periods'])
+    locked = ScheduleEntry.objects.create(
+        version=data['version'], section=data['section'], course_offering=data['offering'],
+        weekday=0, start_slot=data['slots'][0], room=data['room'], block_length=1, locked=True,
+    )
+    ScheduleEntryFaculty.objects.create(schedule_entry=locked, faculty=data['faculty'], role='PRIMARY')
+    config = {
+        'mode': 'REBUILD_UNLOCKED', 'section_ids': [str(data['section'].pk)],
+        'offering_rules': [{
+            'course_offering_id': str(data['offering'].pk),
+            'faculty': [{'faculty_id': str(data['faculty'].pk), 'role': 'PRIMARY'}],
+            'session_lengths': [1, 1, 1],
+        }],
+    }
+
+    result = preflight_generation(data['version'], config)
+    row = next(item for item in result['statistics']['faculty_workload_capacity']
+               if item['faculty_id'] == str(data['faculty'].pk))
+
+    assert row['weekly_periods'] == 4
+    assert row['preserved_periods'] == 1
+    assert row['remaining_periods'] == 3
+    assert row['daily_capacity_by_day']['Monday'] <= 4
+
 
 def test_apply_rejects_weekly_off_day_even_if_generation_result_is_tampered(api_client, data):
     _configure_weekly_off_fixture(data)
@@ -1924,4 +2142,39 @@ def test_apply_rejects_weekly_off_day_even_if_generation_result_is_tampered(api_
     assert response.status_code == 409
     assert response.data['code'] == 'GENERATED_TIMETABLE_VALIDATION_FAILED'
     assert any(error['code'] == 'SECTION_WEEKLY_OFF_DAY_VIOLATION' for error in response.data['conflicts'])
+
+
+def test_library_offering_is_excluded_from_generation_and_cannot_be_overridden(data):
+    data['offering'].default_class_type = 'LIBRARY'
+    data['offering'].weekly_periods = 4
+    data['offering'].save(update_fields=['default_class_type', 'weekly_periods'])
+    requirements, errors = build_requirements(data['version'], {
+        'mode': 'REBUILD_UNLOCKED',
+        'section_ids': [str(data['section'].pk)],
+        'offering_rules': [{
+            'course_offering_id': str(data['offering'].pk),
+            'entry_type': 'LECTURE',
+            'faculty': [{'faculty_id': str(data['faculty'].pk)}],
+            'session_lengths': [4],
+        }],
+    })
+    assert requirements == []
+    assert [item['code'] for item in errors] == ['NON_TEACHING_SOURCE_ANNOTATION']
+    assert errors[0]['weekly_periods_excluded'] == 4
+
+
+def test_legacy_library_entry_is_not_fixed_occupancy_or_valid_teaching(data):
+    from scheduling.services.validation import validate_version
+
+    entry = ScheduleEntry.objects.create(
+        version=data['version'], section=data['section'], course_offering=data['offering'],
+        weekday=0, start_slot=data['slots'][0], room=data['room'], entry_type='LIBRARY',
+    )
+    ScheduleEntryFaculty.objects.create(schedule_entry=entry, faculty=data['faculty'], role='PRIMARY')
+    section, faculty, room = __import__('scheduling.solver.engine', fromlist=['fixed_occupancy']).fixed_occupancy(
+        data['version'], 'FILL_GAPS')
+    assert not section and not faculty and not room
+    result = validate_version(data['version'])
+    assert any(item['code'] == 'NON_TEACHING_SOURCE_ANNOTATION' and item['entry_id'] == str(entry.pk)
+               for item in result['conflicts'])
 

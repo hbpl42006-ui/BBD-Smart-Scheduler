@@ -97,14 +97,14 @@ def _detail_data(section, version_id=None):
         selected = next((version for version in versions if version.status == TimetableVersion.Status.PUBLISHED), None)
     entries = []
     if selected:
-        rows = list(ScheduleEntry.objects.filter(version=selected, section=section).select_related(
+        rows = list(ScheduleEntry.objects.filter(version=selected, section=section).exclude(entry_type='LIBRARY').select_related(
             'section__program__department', 'section__semester__session',
             'course_offering__course', 'start_slot__template', 'room',
         ).prefetch_related('faculty_assignments__faculty__user').order_by('weekday', 'start_slot__order'))
         entries = ScheduleEntrySerializer(rows, many=True).data
     template_id = next((entry.start_slot.template_id for entry in ScheduleEntry.objects.filter(
         version=selected, section=section,
-    ).select_related('start_slot')[:1]), None) if selected else None
+    ).exclude(entry_type='LIBRARY').select_related('start_slot')[:1]), None) if selected else None
     if template_id is None:
         template_id = TimeSlot.objects.filter(
             template__institution_id=section.program.department.institution_id,
@@ -430,7 +430,7 @@ def _draw_official_pdf(payload):
 
 def _compact_metadata(entry, include_room=False):
     if entry.get('entry_type') == 'LIBRARY':
-        return 'LIB'
+        return 'NON-TEACHING ENTRY - REVIEW'
     course = entry.get('course') or {}
     activity = entry.get('entry_type', '')
     prefix = 'L' if activity == 'LECTURE' else 'P' if activity in ('PRACTICAL', 'LAB') else activity

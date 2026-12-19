@@ -16,41 +16,120 @@ logger=logging.getLogger(__name__)
 class GenerationApplyError(ValueError):
  def __init__(self,code,message,conflicts=None):self.code=code;self.message=message;self.conflicts=conflicts or [];super().__init__(message)
 def fingerprint(version):
- rows=list(version.entries.order_by('id').values('id','section_id','course_offering_id','weekday','start_slot_id','block_length','room_id','delivery_mode','locked'));rows += list(version.entries.order_by('id').values_list('faculty_assignments__faculty_id','faculty_assignments__role'));return hashlib.sha256(json.dumps(rows,sort_keys=True,default=str).encode()).hexdigest()
+ rows=list(version.entries.order_by('id').values('id','section_id','course_offering_id','weekday','start_slot_id','block_length','room_id','delivery_mode','locked'));rows += list(version.entries.order_by('id').values_list('faculty_assignments__faculty_id','faculty_assignments__role'))
+ from scheduling.services.source_reservations import reservation_storage_available
+ reservations=list(version.source_reservations.order_by('id').values('id','section_id','weekday','time_slot_id','annotation_type','original_workbook','worksheet','source_cell','source_anchor_cell','source_value','source_period_span','audit_metadata')) if reservation_storage_available() else []
+ return hashlib.sha256(json.dumps({'entries':rows,'source_reservations':reservations},sort_keys=True,default=str).encode()).hexdigest()
 def preflight_generation(version,config,include_internal=False):
- mode=config.get('mode','FILL_GAPS');scope=set(map(str,config.get('section_ids') or []));preserved=version.entries.all()
+ mode=config.get('mode','FILL_GAPS');scope=set(map(str,config.get('section_ids') or []));preserved=version.entries.exclude(entry_type='LIBRARY')
  if mode=='REBUILD_UNLOCKED':
   preserved=preserved.filter(Q(locked=True)|~Q(section_id__in=scope)) if scope else preserved.filter(locked=True)
- statistics={'fully_satisfied_offerings_skipped':0,'preserved_entry_count':preserved.count(),'preserved_period_count':sum(preserved.values_list('block_length',flat=True))};reqs,errors=build_requirements(version,config,statistics);errors += fixed_conflicts(version,mode,config.get('section_ids'));scope_diagnostics=scope_errors(version,config);errors += scope_diagnostics;errors += resource_capacity_diagnostics(version,reqs,config,statistics)
+ statistics={'fully_satisfied_offerings_skipped':0,'preserved_entry_count':preserved.count(),'preserved_period_count':sum(preserved.values_list('block_length',flat=True))};reqs,errors=build_requirements(version,config,statistics)
+ for entry in version.entries.filter(entry_type='LIBRARY').select_related('section','start_slot'):
+  errors.append({'code':'NON_TEACHING_SOURCE_ANNOTATION','entry_id':str(entry.pk),'section':entry.section.name,'time_slot':entry.start_slot.label,'message':'A legacy LIBRARY schedule entry is a source-only marker, not a class; review it before generation.'})
+ from scheduling.services.source_reservations import version_reservation_conflicts
+ errors += version_reservation_conflicts(version, section_ids=scope or None)
+ errors += fixed_conflicts(version,mode,config.get('section_ids'));scope_diagnostics=scope_errors(version,config);errors += scope_diagnostics;errors += resource_capacity_diagnostics(version,reqs,config,statistics)
  from faculty.models import Faculty, FacultyAvailability
- from faculty.workload import workload_limits_by_faculty
+ from faculty.workload import (MAX_CONSECUTIVE_TEACHING_MINUTES, MAX_DAILY_TEACHING_MINUTES,
+                               faculty_load_from_slots, slot_duration_minutes, workload_limits_by_version,
+                               effective_workload_limits)
  from common.models import TimeSlot
- limits=workload_limits_by_faculty({a.faculty_id for req in reqs for a in req.faculty}|set(preserved.values_list('faculty_assignments__faculty_id',flat=True)))
- weekly=Counter();largest_block=defaultdict(int)
+ faculty_ids={str(a.faculty_id) for req in reqs for a in req.faculty}
+ faculty_ids.update(str(value) for value in preserved.values_list('faculty_assignments__faculty_id',flat=True) if value)
+ all_slots=list(TimeSlot.objects.filter(template__institution=version.timetable.institution).select_related('template').order_by('template_id','order'))
+ templates=defaultdict(list)
+ for slot in all_slots:templates[slot.template_id].append(slot)
+ weekly=Counter();weekly_minutes=Counter();remaining_demand_minutes=Counter();remaining_periods=Counter();preserved_periods=Counter();preserved_faculty_slot=Counter();preserved_faculty_minutes=Counter();preserved_slots_by_day=defaultdict(dict)
+ block_minimum_minutes={}
+ for req in reqs:
+  block=int(req.block_length)
+  if block not in block_minimum_minutes:
+   choices=[]
+   for template_slots in templates.values():
+    for index in range(len(template_slots)-block+1):
+     window=template_slots[index:index+block]
+     if (any(slot.is_break for slot in window)
+         or any(window[i].order+1!=window[i+1].order or window[i].end_time!=window[i+1].start_time
+                for i in range(len(window)-1))):
+      continue
+     choices.append(sum(slot_duration_minutes(slot) for slot in window))
+   block_minimum_minutes[block]=min(choices,default=block*60)
  for req in reqs:
   for assignment in req.faculty:
-   weekly[assignment.faculty_id]+=req.block_length
-   largest_block[assignment.faculty_id]=max(largest_block[assignment.faculty_id],req.block_length)
- for faculty_id,block in preserved.values_list('faculty_assignments__faculty_id','block_length'):
-  if faculty_id:
-   faculty_id=str(faculty_id);weekly[faculty_id]+=block
-   largest_block[str(faculty_id)]=max(largest_block[str(faculty_id)],block)
- slots=list(TimeSlot.objects.filter(template__institution=version.timetable.institution,is_break=False))
- faculty_objects={str(item.pk):item for item in Faculty.objects.filter(pk__in=weekly)}
- unavailable={(str(item.faculty_id),item.weekday,str(item.time_slot_id)) for item in FacultyAvailability.objects.filter(faculty_id__in=weekly,is_available=False)}
- workload_diagnostics=[]
- for faculty_id,required in weekly.items():
-  daily_limit,consecutive_limit=limits.get(str(faculty_id),(4,2));person=faculty_objects.get(str(faculty_id));name=(person.name or person.initials or person.employee_code) if person else str(faculty_id)
-  available_days=sum(any((str(faculty_id),day,str(slot.pk)) not in unavailable for slot in slots) for day in WORKING_DAYS)
-  suggested=(required+available_days-1)//available_days if available_days else None
-  item={'faculty_id':str(faculty_id),'faculty':name,'weekly_periods':required,'available_days':available_days,'max_daily_periods':daily_limit,'max_consecutive_periods':consecutive_limit,'suggested_daily_periods':suggested}
-  workload_diagnostics.append(item)
-  if available_days and suggested>daily_limit:
-   errors.append({'code':'FACULTY_DAILY_CAPACITY_INSUFFICIENT','faculty_id':str(faculty_id),'faculty':name,'weekly_periods':required,'available_days':available_days,'configured_daily_limit':daily_limit,'suggested_daily_periods':suggested,'message':f'{name} needs at least {suggested} periods per day to cover {required} weekly periods across {available_days} available days; the configured daily limit is {daily_limit}.'})
-  elif not available_days and required:
+   fid=str(assignment.faculty_id);weekly[fid]+=req.block_length;remaining_periods[fid]+=req.block_length;minutes=block_minimum_minutes[int(req.block_length)];weekly_minutes[fid]+=minutes;remaining_demand_minutes[fid]+=minutes
+ template_slots_cache={}
+ for entry in preserved.select_related('start_slot__template').prefetch_related('faculty_assignments__faculty'):
+  ordered=template_slots_cache.get(entry.start_slot.template_id)
+  if ordered is None:
+   ordered=list(entry.start_slot.template.slots.order_by('order'));template_slots_cache[entry.start_slot.template_id]=ordered
+  position=next((index for index,item in enumerate(ordered) if str(item.pk)==str(entry.start_slot_id)),-1)
+  window=ordered[position:position+entry.block_length] if position>=0 else []
+  for assignment in entry.faculty_assignments.all():
+   fid=str(assignment.faculty_id)
+   teaching=[slot for slot in window if not slot.is_break]
+   weekly[fid]+=len(teaching)
+   preserved_periods[fid]+=len(teaching)
+   preserved_faculty_minutes[fid]+=sum(slot_duration_minutes(slot) for slot in teaching)
+   weekly_minutes[fid]+=sum(slot_duration_minutes(slot) for slot in teaching)
+   for slot in window:preserved_faculty_slot[(fid,entry.weekday,str(slot.pk))]+=1
+   preserved_slots_by_day[(fid,entry.weekday)][str(slot.pk)]=slot
+ availability_rows=list(FacultyAvailability.objects.filter(faculty_id__in=faculty_ids).values('faculty_id','weekday','time_slot_id','is_available'))
+ unavailable={(str(item['faculty_id']),item['weekday'],str(item['time_slot_id'])) for item in availability_rows if not item['is_available']}
+ explicitly_available={(str(item['faculty_id']),item['weekday'],str(item['time_slot_id'])) for item in availability_rows if item['is_available']}
+ faculty_objects={str(item.pk):item for item in Faculty.objects.filter(pk__in=faculty_ids)}
+ workload_limits=workload_limits_by_version(faculty_ids, version)
+ workload_diagnostics=[];workload_warnings=[]
+ for faculty_id in faculty_ids:
+  preserved_day_metrics={day:faculty_load_from_slots(preserved_slots_by_day[(faculty_id,day)].values()) for day in WORKING_DAYS}
+  available_by_day={};available_minutes_by_day={};available_slot_count=0
+  for day in WORKING_DAYS:
+   daily_limit,consecutive_limit=effective_workload_limits(workload_limits,faculty_id,day)
+   template_capacities=[];template_slot_counts=[]
+   for template_slots in templates.values():
+    capacity=0;slot_count=0
+    for slot in template_slots:
+     key=(str(faculty_id),day,str(slot.pk));available=key in explicitly_available or key not in unavailable
+     if not slot.is_break and available and not preserved_faculty_slot[key]:
+      capacity+=slot_duration_minutes(slot);slot_count+=1
+    template_capacities.append(capacity)
+    template_slot_counts.append(slot_count)
+   daily_remaining=max(0,daily_limit-preserved_day_metrics[day]['daily_minutes'])
+   effective_by_template=[min(value,daily_remaining) for value in template_capacities]
+   best_template=max(range(len(effective_by_template)),key=lambda index:effective_by_template[index],default=None)
+   available_minutes_by_day[WEEKDAY_NAMES[day]]=effective_by_template[best_template] if best_template is not None else 0
+   available_by_day[WEEKDAY_NAMES[day]]=template_slot_counts[best_template] if best_template is not None else 0
+   available_slot_count+=available_by_day[WEEKDAY_NAMES[day]]
+  available_days=sum(value>0 for value in available_by_day.values())
+  available_capacity=sum(available_minutes_by_day.values())
+  person=faculty_objects.get(str(faculty_id));name=(person.name or person.initials or person.employee_code) if person else str(faculty_id)
+  required=weekly[faculty_id];required_minutes=weekly_minutes[faculty_id]
+  workload_diagnostics.append({'faculty_id':str(faculty_id),'faculty':name,'weekly_periods':required,
+   'weekly_teaching_minutes':required_minutes,'weekly_teaching_hours':round(required_minutes/60,2),
+   'preserved_teaching_minutes':preserved_faculty_minutes[faculty_id],
+   'preserved_periods':preserved_periods[faculty_id],
+   'remaining_periods':remaining_periods[faculty_id],
+   'available_days':available_days,'available_slot_count':available_slot_count,
+   'available_slots_by_day_minutes':available_minutes_by_day,
+   'available_daily_capacity_minutes':available_capacity,
+   'available_daily_capacity_hours':round(available_capacity/60,2),
+   'available_daily_capacity':available_capacity//60,
+   'daily_capacity_by_day':{day:count for day,count in available_by_day.items()},
+   'max_daily_minutes':max(effective_workload_limits(workload_limits,faculty_id,day)[0] for day in WORKING_DAYS),'max_consecutive_minutes':consecutive_limit,
+   'daily_limit_enforced':True,'consecutive_limit_enforced':True,'weekly_limit_enforced':False})
+  for day in WORKING_DAYS:
+   metrics=preserved_day_metrics[day]
+   daily_limit,consecutive_limit=effective_workload_limits(workload_limits,faculty_id,day)
+   if metrics['daily_minutes']>daily_limit:
+    errors.append({'code':'DAILY_WORKLOAD_LIMIT_EXCEEDED' if daily_limit>MAX_DAILY_TEACHING_MINUTES else 'DAILY_WORKLOAD_OVERRIDE_REQUIRED','type':'DAILY_WORKLOAD_LIMIT_EXCEEDED' if daily_limit>MAX_DAILY_TEACHING_MINUTES else 'DAILY_WORKLOAD_OVERRIDE_REQUIRED','faculty_id':str(faculty_id),'faculty':name,'weekday':day,'day':WEEKDAY_NAMES[day],'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit,'over_by_minutes':metrics['daily_minutes']-daily_limit,'message':f'{name} has {metrics["daily_minutes"]} preserved teaching minutes on {WEEKDAY_NAMES[day]}; the effective limit is {daily_limit}.'})
+   elif metrics['daily_minutes']>MAX_DAILY_TEACHING_MINUTES:
+    workload_warnings.append({'code':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','type':'APPROVED_DAILY_WORKLOAD_OVERRIDE_USED','severity':'WARNING','faculty_id':str(faculty_id),'faculty':name,'weekday':day,'day':WEEKDAY_NAMES[day],'daily_minutes':metrics['daily_minutes'],'limit_minutes':daily_limit,'message':f'{name} is using an approved daily workload exception for {WEEKDAY_NAMES[day]}.'})
+   if metrics['longest_consecutive_minutes']>consecutive_limit:
+    errors.append({'code':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','type':'CONSECUTIVE_WORKLOAD_LIMIT_EXCEEDED','faculty_id':str(faculty_id),'faculty':name,'weekday':day,'day':WEEKDAY_NAMES[day],'consecutive_minutes':metrics['longest_consecutive_minutes'],'limit_minutes':consecutive_limit,'over_by_minutes':metrics['longest_consecutive_minutes']-consecutive_limit,'message':f'{name} has {metrics["longest_consecutive_minutes"]} consecutive preserved teaching minutes on {WEEKDAY_NAMES[day]}; the limit is {consecutive_limit}.'})
+  if not available_days and required:
    errors.append({'code':'FACULTY_NO_AVAILABLE_DAYS','faculty_id':str(faculty_id),'faculty':name,'weekly_periods':required,'available_days':0,'message':f'{name} has weekly teaching requirements but no available teaching days.'})
-  if largest_block.get(str(faculty_id),0)>consecutive_limit:
-   errors.append({'code':'FACULTY_BLOCK_EXCEEDS_CONSECUTIVE_LIMIT','faculty_id':str(faculty_id),'faculty':name,'required_block_size':largest_block[str(faculty_id)],'max_consecutive_periods':consecutive_limit,'message':f'{name} has a required {largest_block[str(faculty_id)]}-period block, exceeding the consecutive limit of {consecutive_limit}.'})
+  if remaining_demand_minutes[faculty_id]>available_capacity:
+   errors.append({'code':'FACULTY_DAILY_CAPACITY_INSUFFICIENT','faculty_id':str(faculty_id),'faculty':name,'remaining_required_minutes':remaining_demand_minutes[faculty_id],'remaining_required_hours':round(remaining_demand_minutes[faculty_id]/60,2),'available_capacity_minutes':available_capacity,'available_capacity_hours':round(available_capacity/60,2),'max_daily_minutes':daily_limit,'available_days':available_days,'message':f'{name} needs at least {round(remaining_demand_minutes[faculty_id]/60,2)} remaining teaching hours but has only {round(available_capacity/60,2)} hours of remaining capacity under the daily limit.'})
  statistics['faculty_workload_capacity']=workload_diagnostics
  from academics.models import CourseOffering,Section,SectionWeeklyOffPolicy
  policy_qs=SectionWeeklyOffPolicy.objects.filter(is_active=True,academic_session=version.timetable.academic_session,semester=version.timetable.semester,section__program__code='BTECH-CSE',section__program__department__institution=version.timetable.institution,section__year__in=(2,3))
@@ -60,13 +139,17 @@ def preflight_generation(version,config,include_internal=False):
  statistics['source_confirmed_section_count']=policy_qs.count()
  target_sections=Section.objects.filter(semester=version.timetable.semester,program__code='BTECH-CSE',program__department__institution=version.timetable.institution,year__in=(2,3),semester__session=version.timetable.academic_session)
  if scope:target_sections=target_sections.filter(pk__in=scope)
- active_target_ids=set(CourseOffering.objects.filter(section__in=target_sections,active=True).values_list('section_id',flat=True))
+ target_offerings=list(CourseOffering.objects.filter(section__in=target_sections,active=True).select_related('section','course'))
+ from academics.versioned_requirements import annotate_effective_requirements
+ annotate_effective_requirements(version,target_offerings)
+ target_offerings=[item for item in target_offerings if not item.effective_excluded]
+ active_target_ids={item.section_id for item in target_offerings}
  mapped_ids=set(policy_qs.values_list('section_id',flat=True))
  statistics['missing_off_day_source_count']=len(active_target_ids-mapped_ids)
  statistics['weekly_off_day_mappings']=[{'section':policy.section.name,'section_id':str(policy.section_id),'year':policy.section.year,'policy_type':policy.policy_type,'weekday':policy.weekday,'day':WEEKDAY_NAMES[policy.weekday] if policy.policy_type==SectionWeeklyOffPolicy.PolicyType.WEEKLY_OFF else 'No weekly OFF day (Mon-Fri allowed)'} for policy in policy_qs.select_related('section').order_by('section__year','section__name')]
  statistics['locked_off_day_conflict_count']=sum(item['code']=='LOCKED_ENTRY_ON_SECTION_OFF_DAY' for item in scope_diagnostics)
  statistics['section_weekly_capacity_conflict_count']=sum(item['code']=='SECTION_WEEKLY_CAPACITY_EXCEEDED' for item in scope_diagnostics)
- result={'valid':not errors,'errors':errors,'warnings':[],'mode':mode,'statistics':statistics,'requirements':[{'requirement_id':r.requirement_id,'course_offering_id':r.course_offering_id,'section_id':r.section_id,'block_length':r.block_length,'faculty':[x.__dict__ for x in r.faculty]} for r in reqs]}
+ result={'valid':not errors,'errors':errors,'warnings':workload_warnings,'mode':mode,'statistics':statistics,'requirements':[{'requirement_id':r.requirement_id,'course_offering_id':r.course_offering_id,'section_id':r.section_id,'block_length':r.block_length,'faculty':[x.__dict__ for x in r.faculty]} for r in reqs]}
  if include_internal:result['_requirements']=reqs
  return result
 def scope_errors(version,config):
@@ -91,13 +174,24 @@ def scope_errors(version,config):
    errors.append({'code':'INVALID_HYBRID_OFFLINE_DAY','section_id':str(section.pk),'section':section.name,'offline_weekday':offline_weekday,'day':day_name,'message':'Hybrid offline day must be a working day (Monday-Friday).'})
  target_sections=[section for section in selected_sections if section.program.code=='BTECH-CSE' and section.year in (2,3) and section.semester.session.name=='2026-27' and section.semester.type=='ODD']
  target_ids=[section.pk for section in target_sections]
- offering_totals={str(row['section_id']):row['required_periods'] or 0 for row in CourseOffering.objects.filter(section_id__in=target_ids,active=True).values('section_id').annotate(required_periods=Sum('weekly_periods'))}
+ target_offerings=list(CourseOffering.objects.filter(section_id__in=target_ids,active=True).select_related('section','course'))
+ from academics.versioned_requirements import annotate_effective_requirements
+ annotate_effective_requirements(version,target_offerings)
+ target_offerings=[item for item in target_offerings if not item.effective_excluded]
+ target_offerings=[item for item in target_offerings if item.default_class_type!='LIBRARY']
+ offering_totals=defaultdict(int)
+ effective_offering_ids_by_section=defaultdict(list)
+ for item in target_offerings:
+  offering_totals[str(item.section_id)]+=item.effective_weekly_periods
+  effective_offering_ids_by_section[str(item.section_id)].append(item.pk)
  has_active_offering=set(offering_totals)
  weekly_policies={str(policy.section_id):policy for policy in SectionWeeklyOffPolicy.objects.filter(section_id__in=target_ids,academic_session=version.timetable.academic_session,semester=version.timetable.semester,is_active=True)}
- teaching_by_template=defaultdict(int)
- for template_id,is_break in TimeSlot.objects.filter(template__institution=version.timetable.institution).values_list('template_id','is_break'):
-  if not is_break:teaching_by_template[template_id]+=1
- day_capacity=max(teaching_by_template.values(),default=0)
+ slot_rows=list(TimeSlot.objects.filter(template__institution=version.timetable.institution).select_related('template').order_by('template_id','order'))
+ from faculty.workload import slot_duration_minutes, workload_limits_by_version
+ teaching_minutes_by_template=defaultdict(int)
+ for slot in slot_rows:
+  if not slot.is_break:teaching_minutes_by_template[slot.template_id]+=slot_duration_minutes(slot)
+ day_capacity_minutes=max(teaching_minutes_by_template.values(),default=0)
  for section in target_sections:
   policy=weekly_policies.get(str(section.pk))
   if str(section.pk) in has_active_offering and policy is None:
@@ -106,13 +200,22 @@ def scope_errors(version,config):
    weekly_off=policy.policy_type==SectionWeeklyOffPolicy.PolicyType.WEEKLY_OFF
    day_name=WEEKDAY_NAMES[policy.weekday] if weekly_off else None
    available_days=len(WORKING_DAYS)-1 if weekly_off else len(WORKING_DAYS)
-   available_capacity=max(0,day_capacity*available_days)
+   from scheduling.services.source_reservations import reservation_capacity_minutes
+   reserved_minutes=reservation_capacity_minutes(version,section.pk,policy)
+   available_capacity_minutes=max(0,day_capacity_minutes*available_days-reserved_minutes)
    required_periods=offering_totals.get(str(section.pk),0)
-   if required_periods>available_capacity:
+   preserved_periods=0
+   if mode=='REBUILD_UNLOCKED':
+    preserved_periods=ScheduleEntry.objects.filter(version=version,section=section,locked=True,course_offering_id__in=effective_offering_ids_by_section.get(str(section.pk),[])).exclude(entry_type='LIBRARY').aggregate(total=Sum('block_length'))['total'] or 0
+   elif mode=='FILL_GAPS':
+    preserved_periods=ScheduleEntry.objects.filter(version=version,section=section,course_offering_id__in=effective_offering_ids_by_section.get(str(section.pk),[])).exclude(entry_type='LIBRARY').aggregate(total=Sum('block_length'))['total'] or 0
+   remaining_periods=max(0,required_periods-preserved_periods)
+   if remaining_periods*60>max(0,available_capacity_minutes-preserved_periods*60):
     reason=f' because {day_name} is configured as its official weekly OFF day' if weekly_off else ' across the five teaching weekdays'
-    errors.append({'code':'SECTION_WEEKLY_CAPACITY_EXCEEDED','section_id':str(section.pk),'section':section.name,'program':section.program.code,'year':section.year,'required_periods':required_periods,'available_periods':available_capacity,'weekday':policy.weekday,'day':day_name,'message':f'{section.name} requires {required_periods} periods but only {available_capacity} teaching periods are available{reason}.'})
+    available_minutes=max(0,available_capacity_minutes-preserved_periods*60)
+    errors.append({'code':'SECTION_WEEKLY_CAPACITY_EXCEEDED','section_id':str(section.pk),'section':section.name,'program':section.program.code,'year':section.year,'required_periods':required_periods,'preserved_periods':preserved_periods,'remaining_periods':remaining_periods,'reserved_lib_minutes':reserved_minutes,'available_periods':available_minutes//60,'available_minutes':available_minutes,'weekday':policy.weekday,'day':day_name,'message':f'{section.name} has {remaining_periods} periods left to place but only {available_minutes/60:g} teaching-hour equivalents remain{reason}; persisted LIB reservations consume {reserved_minutes/60:g} hours.'})
  offday_section_ids={str(section.pk):weekly_policies[str(section.pk)] for section in target_sections if str(section.pk) in weekly_policies}
- locked_rows=ScheduleEntry.objects.filter(version=version,locked=True,section_id__in=offday_section_ids).select_related('section','course_offering__course','start_slot','room').prefetch_related('faculty_assignments__faculty')
+ locked_rows=ScheduleEntry.objects.filter(version=version,locked=True,section_id__in=offday_section_ids).exclude(entry_type='LIBRARY').select_related('section','course_offering__course','start_slot','room').prefetch_related('faculty_assignments__faculty')
  for entry in locked_rows:
   policy=offday_section_ids[str(entry.section_id)]
   if policy.policy_type==SectionWeeklyOffPolicy.PolicyType.WEEKLY_OFF and entry.weekday==policy.weekday:
@@ -120,7 +223,7 @@ def scope_errors(version,config):
  # Final validation preserves locked entries and every out-of-scope section in
  # REBUILD_UNLOCKED mode. Check that same preserved set here so an existing
  # official OFF-day conflict is reported before spending time in CP-SAT.
- preserved_entries=ScheduleEntry.objects.filter(version=version).select_related('section','course_offering__course','start_slot','room').prefetch_related('faculty_assignments__faculty')
+ preserved_entries=ScheduleEntry.objects.filter(version=version).exclude(entry_type='LIBRARY').select_related('section','course_offering__course','start_slot','room').prefetch_related('faculty_assignments__faculty')
  if mode=='REBUILD_UNLOCKED':
   preserved_entries=(preserved_entries.filter(Q(locked=True)|~Q(section_id__in=scope)) if scope else preserved_entries.filter(locked=True))
  preserved_section_ids=set(preserved_entries.values_list('section_id',flat=True))
@@ -262,13 +365,13 @@ def _group_occurrences(requirements,candidates):
   groups.append({'requirement_id':group_id,'occurrence_count':len(members),'requirements':members,'candidates':list(canonical.values()),'section_id':members[0].section_id,'block_length':members[0].block_length,'faculty':members[0].faculty})
  return groups
 
-def _build_occurrence_model(groups,room_group_sizes,with_assumptions=False,disabled_families=(),required_offline_section_ids=(),workload_limits=None,fixed_faculty=None,slot_segments=(),daily_slot_ids=()):
+def _build_occurrence_model(groups,room_group_sizes,with_assumptions=False,disabled_families=(),required_offline_section_ids=(),workload_limits=None,fixed_faculty=None,slot_segments=(),daily_slot_ids=(),slot_durations=None,slot_rows=None):
  disabled=set(disabled_families);model=cp_model.CpModel();variables=[];assumptions={};assumption_descriptions={}
  def family_literal(family,description):
   if family in disabled:return None
   if not with_assumptions:return None
   literal=model.NewBoolVar(f'assumption_{len(assumption_descriptions)}');model.AddAssumption(literal);assumptions[family]=literal;assumption_descriptions[literal.Index()]={'code':family,'constraint':description};return literal
- gates={family:family_literal(family,message) for family,message in [('SECTION_NO_OVERLAP','Section classes cannot overlap.'),('FACULTY_NO_OVERLAP','A faculty member cannot teach two classes in the same period.'),('ROOM_NO_OVERLAP','A physical room cannot host two classes in the same period.'),('FACULTY_DAILY_LIMIT','Faculty daily teaching-period limits.'),('FACULTY_CONSECUTIVE_LIMIT','Faculty consecutive teaching-period limits.') ]}
+ gates={family:family_literal(family,message) for family,message in [('SECTION_NO_OVERLAP','Section classes cannot overlap.'),('FACULTY_NO_OVERLAP','A faculty member cannot teach two classes in the same period.'),('ROOM_NO_OVERLAP','A physical room cannot host two classes in the same period.'),('FACULTY_DAILY_LOAD','Faculty teaching time cannot exceed five hours in a day.'),('FACULTY_CONSECUTIVE_LOAD','Faculty cannot teach more than three continuous hours.') ]}
  group_gates={}
  for group_index,group in enumerate(groups):
   if group_index % 100 == 0:_gen_log(f'model build progress groups={group_index}/{len(groups)}')
@@ -297,35 +400,81 @@ def _build_occurrence_model(groups,room_group_sizes,with_assumptions=False,disab
    maximum=1 if capacity is None else capacity[resource_id]
    constraint=model.Add(sum(resource_variables)<=maximum)
    if gates[family] is not None:constraint.OnlyEnforceIf(gates[family])
- if workload_limits and 'FACULTY_DAILY_LIMIT' not in disabled and 'FACULTY_CONSECUTIVE_LIMIT' not in disabled:
-  fixed_faculty=fixed_faculty or {}
-  faculty_ids={key[0] for key in faculty_resources}|{key[0] for key in fixed_faculty}
-  variables_by_faculty_day=defaultdict(list);variables_by_faculty_slot=defaultdict(list)
-  fixed_by_faculty_day=Counter();fixed_by_faculty_slot=Counter()
-  for (fid,day,slot),values in faculty_resources.items():
-   variables_by_faculty_day[(fid,day)].extend(values)
-   variables_by_faculty_slot[(fid,day,slot)].extend(values)
-  for (fid,day,slot),ids in fixed_faculty.items():
-   fixed_by_faculty_day[(fid,day)]+=len(ids)
-   fixed_by_faculty_slot[(fid,day,slot)]+=len(ids)
-  for faculty_id in faculty_ids:
-   daily_limit,consecutive_limit=workload_limits.get(str(faculty_id),(4,2))
-   for weekday in range(5):
-    daily_vars=variables_by_faculty_day.get((faculty_id,weekday),[])
-    fixed_periods=fixed_by_faculty_day[(faculty_id,weekday)]
-    if (daily_vars or fixed_periods) and 'FACULTY_DAILY_LIMIT' not in disabled:
-     constraint=model.Add(sum(daily_vars)+fixed_periods<=daily_limit)
-     if gates['FACULTY_DAILY_LIMIT'] is not None:constraint.OnlyEnforceIf(gates['FACULTY_DAILY_LIMIT'])
-    for segment in slot_segments:
-     for start in range(max(0,len(segment)-consecutive_limit)):
-      window=segment[start:start+consecutive_limit+1]
-      variables_in_window=[var for slot_id in window for var in variables_by_faculty_slot.get((faculty_id,weekday,slot_id),[])]
-      fixed_in_window=sum(fixed_by_faculty_slot[(faculty_id,weekday,slot_id)] for slot_id in window)
-      if (variables_in_window or fixed_in_window) and 'FACULTY_CONSECUTIVE_LIMIT' not in disabled:
-       constraint=model.Add(sum(variables_in_window)+fixed_in_window<=consecutive_limit)
-       if gates['FACULTY_CONSECUTIVE_LIMIT'] is not None:constraint.OnlyEnforceIf(gates['FACULTY_CONSECUTIVE_LIMIT'])
+ # Hard faculty workload constraints count clock minutes across all activities,
+ # including ONLINE/HYBRID sessions and multi-period practical blocks.
+ from common.models import TimeSlot
+ from faculty.workload import (MAX_CONSECUTIVE_TEACHING_MINUTES, MAX_DAILY_TEACHING_MINUTES,
+                               slot_duration_minutes, workload_limits_by_version, effective_workload_limits)
+ faculty_ids={resource_id for resource_id,_day,_slot in faculty_resources}
+ effective_limits=workload_limits or workload_limits_by_version(faculty_ids, None)
+ soft_workload_variables=[]
+ all_slot_ids={slot_id for _faculty,_day,slot_id in faculty_resources}
+ if fixed_faculty:
+  all_slot_ids.update(slot_id for _faculty,_day,slot_id in fixed_faculty)
+ if slot_rows is not None:
+  rows=list(slot_rows)
+ else:
+  from uuid import UUID
+  valid_slot_ids=set()
+  for slot_id in all_slot_ids:
+   try:valid_slot_ids.add(UUID(str(slot_id)))
+   except (TypeError,ValueError,AttributeError):continue
+  rows=list(TimeSlot.objects.filter(pk__in=valid_slot_ids).select_related('template').order_by('template_id','order'))
+ slot_by_id={str(slot.pk):slot for slot in rows}
+ durations={str(slot.pk):int((slot_durations or {}).get(str(slot.pk),slot_duration_minutes(slot))) for slot in rows}
+ fixed_faculty=fixed_faculty or {}
+ for faculty_id in faculty_ids:
+  _daily_default,consecutive_limit=effective_limits.get(str(faculty_id),(MAX_DAILY_TEACHING_MINUTES,MAX_CONSECUTIVE_TEACHING_MINUTES))
+  consecutive_limit=min(int(consecutive_limit),MAX_CONSECUTIVE_TEACHING_MINUTES)
+  weekdays={day for resource_id,day,_slot in faculty_resources if resource_id==faculty_id}
+  weekdays.update(day for resource_id,day,_slot in fixed_faculty if str(resource_id)==str(faculty_id))
+  for weekday in weekdays:
+   daily_limit,consecutive_limit=effective_workload_limits(effective_limits,faculty_id,weekday)
+   daily_limit=int(daily_limit)
+   consecutive_limit=min(int(consecutive_limit),MAX_CONSECUTIVE_TEACHING_MINUTES)
+   scheduled_fixed={str(slot_id) for resource_id,day,slot_id in fixed_faculty
+                    if str(resource_id)==str(faculty_id) and day==weekday}
+   daily_terms=[]
+   for slot_id in all_slot_ids:
+    slot=slot_by_id.get(str(slot_id))
+    if slot is None or slot.is_break:continue
+    resource_vars=faculty_resources.get((faculty_id,weekday,str(slot_id)),())
+    if resource_vars:daily_terms.append(durations[str(slot_id)]*sum(resource_vars))
+   fixed_minutes=sum(durations.get(slot_id,0) for slot_id in scheduled_fixed if not slot_by_id.get(slot_id, None) or not slot_by_id[slot_id].is_break)
+   if 'FACULTY_DAILY_LOAD' not in disabled:
+    daily_constraint=model.Add(sum(daily_terms)+fixed_minutes<=daily_limit)
+    if gates['FACULTY_DAILY_LOAD'] is not None:daily_constraint.OnlyEnforceIf(gates['FACULTY_DAILY_LOAD'])
+   if daily_limit>MAX_DAILY_TEACHING_MINUTES:
+    exceeds_normal=model.NewBoolVar(f'faculty_{faculty_id}_{weekday}_over_normal_daily_limit')
+    model.Add(sum(daily_terms)+fixed_minutes<=MAX_DAILY_TEACHING_MINUTES+(daily_limit-MAX_DAILY_TEACHING_MINUTES)*exceeds_normal)
+    soft_workload_variables.append(exceeds_normal)
+
+   templates=defaultdict(list)
+   for slot in rows:
+    if not slot.is_break:templates[str(slot.template_id)].append(slot)
+   for ordered in templates.values():
+    ordered.sort(key=lambda slot:(slot.order,slot.start_time))
+    segments=[];current=[]
+    for slot in ordered:
+     if current and (current[-1].order+1!=slot.order or current[-1].end_time!=slot.start_time):
+      segments.append(current);current=[]
+     current.append(slot)
+    if current:segments.append(current)
+    for segment in segments:
+     for start in range(len(segment)):
+      window=[];minutes=0
+      for slot in segment[start:]:
+       window.append(slot);minutes+=durations[str(slot.pk)]
+       if minutes<=consecutive_limit:continue
+       window_ids={str(item.pk) for item in window}
+       fixed_count=len(window_ids & scheduled_fixed)
+       terms=[variable for item in window for variable in faculty_resources.get((faculty_id,weekday,str(item.pk)),())]
+       if 'FACULTY_CONSECUTIVE_LOAD' not in disabled:
+        consecutive_constraint=model.Add(sum(terms)+fixed_count<=len(window)-1)
+        if gates['FACULTY_CONSECUTIVE_LOAD'] is not None:consecutive_constraint.OnlyEnforceIf(gates['FACULTY_CONSECUTIVE_LOAD'])
  for section_id in required_offline_section_ids:
   model.Add(sum(offline_section_variables.get(str(section_id),[]))>=1)
+ model._workload_soft_variables=soft_workload_variables
  return model,variables,assumption_descriptions,group_variables
 
 class _SeedBudgetExpired(Exception):
@@ -530,23 +679,12 @@ def run_generation(run,validated_requirements=None):
  hybrid_candidate_metrics={'offering_count':len({item.course_offering_id for group in hybrid_groups for item in group['requirements']}),'occurrence_group_count':len(hybrid_groups),'candidate_variables':sum(len(group['candidates']) for group in hybrid_groups),'online_candidate_variables':sum(candidate.delivery_mode=='ONLINE' for group in hybrid_groups for candidate in group['candidates']),'offline_candidate_variables':sum(candidate.delivery_mode!='ONLINE' for group in hybrid_groups for candidate in group['candidates']),'candidates_per_group_max':max((len(group['candidates']) for group in hybrid_groups),default=0),'candidates_per_group_average':sum(len(group['candidates']) for group in hybrid_groups)/len(hybrid_groups) if hybrid_groups else 0,'candidates_per_group_median':sorted(len(group['candidates']) for group in hybrid_groups)[len(hybrid_groups)//2] if hybrid_groups else 0}
  required_offline_section_ids=_required_offline_sections(run.source_version,reqs,run.mode,run.input_config.get('section_ids'))
  from common.models import TimeSlot
- from faculty.workload import workload_limits_by_faculty
  fixed_faculty=fixed_occupancy(run.source_version,run.mode,run.input_config.get('section_ids'))[1]
- faculty_ids={assignment.faculty_id for req in reqs for assignment in req.faculty}|{key[0] for key in fixed_faculty}
- workload_limits=workload_limits_by_faculty(faculty_ids)
  slot_rows=list(TimeSlot.objects.filter(template__institution=run.timetable.institution).order_by('template_id','order'))
- slot_segments=[];segment=[];last_template=None
- for slot in slot_rows:
-  if slot.template_id!=last_template:
-   if segment:slot_segments.append(segment)
-   segment=[];last_template=slot.template_id
-  if slot.is_break:
-   if segment:slot_segments.append(segment)
-   segment=[]
-  else:segment.append(str(slot.pk))
- if segment:slot_segments.append(segment)
- daily_slot_ids={str(slot.pk) for slot in slot_rows if not slot.is_break}
- model,variables,assumption_descriptions,group_variables=_build_occurrence_model(groups,room_group_sizes,required_offline_section_ids=required_offline_section_ids,workload_limits=workload_limits,fixed_faculty=fixed_faculty,slot_segments=slot_segments,daily_slot_ids=daily_slot_ids)
+ from faculty.workload import slot_duration_minutes, workload_limits_by_version
+ workload_limits=workload_limits_by_version({assignment.faculty_id for req in reqs for assignment in req.faculty},run.source_version)
+ slot_durations={str(slot.pk):slot_duration_minutes(slot) for slot in slot_rows}
+ model,variables,assumption_descriptions,group_variables=_build_occurrence_model(groups,room_group_sizes,required_offline_section_ids=required_offline_section_ids,fixed_faculty=fixed_faculty,workload_limits=workload_limits,slot_durations=slot_durations,slot_rows=slot_rows)
  timings['model_construction_seconds']=time.perf_counter()-model_started
  decision_variables=[variable for variable,_candidate,_group_id in variables]
  raw_candidate_count=candidate_count
@@ -600,7 +738,7 @@ def run_generation(run,validated_requirements=None):
  if phase1_status not in (cp_model.OPTIMAL,cp_model.FEASIBLE) and not (phase1_status==cp_model.UNKNOWN and seed_result['valid']):
   infeasible_core=[];diagnostic_model_stats={}
   if phase1_status==cp_model.INFEASIBLE:
-   diagnostic_model,diagnostic_variables,diagnostic_descriptions,_diagnostic_groups=_build_occurrence_model(groups,room_group_sizes,with_assumptions=True,workload_limits=workload_limits,fixed_faculty=fixed_faculty,slot_segments=slot_segments,daily_slot_ids=daily_slot_ids)
+   diagnostic_model,diagnostic_variables,diagnostic_descriptions,_diagnostic_groups=_build_occurrence_model(groups,room_group_sizes,with_assumptions=True,fixed_faculty=fixed_faculty,workload_limits=workload_limits,slot_durations=slot_durations,slot_rows=slot_rows)
    diagnostic_solver=cp_model.CpSolver();diagnostic_solver.parameters.max_time_in_seconds=min(5.0,max(0.1,max_solve_seconds/10));diagnostic_started=time.perf_counter();diagnostic_status=diagnostic_solver.Solve(diagnostic_model);diagnostic_elapsed=time.perf_counter()-diagnostic_started
    if diagnostic_status==cp_model.INFEASIBLE:
     for literal_index in diagnostic_solver.SufficientAssumptionsForInfeasibility():
@@ -648,7 +786,10 @@ def run_generation(run,validated_requirements=None):
   if objective_index and objective_index % 100000 == 0:_gen_log(f'objective build progress variables={objective_index}/{len(variables)} elapsed={time.perf_counter()-coefficient_started:.1f}s')
  _gen_log(f'objective coefficient creation end elapsed={time.perf_counter()-coefficient_started:.3f}s terms={len(objective_variables)} skipped_zero={len(variables)-len(objective_variables)} score_cache_entries={len(objective_context["base_score_cache"])}')
  expression_started=time.perf_counter()
- if objective_variables:model.Maximize(cp_model.LinearExpr.weighted_sum(objective_variables,objective_coefficients))
+ soft_workload_variables=getattr(model,'_workload_soft_variables',[])
+ soft_penalty=max(1,20_001*max(1,len(groups))+1)
+ if objective_variables or soft_workload_variables:
+  model.Maximize(cp_model.LinearExpr.weighted_sum(objective_variables,objective_coefficients)-soft_penalty*sum(soft_workload_variables))
  else:model.Maximize(0)
  profile=objective_context['objective_profile']
  objective_elapsed=time.perf_counter()-objective_started

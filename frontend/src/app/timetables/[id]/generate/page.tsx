@@ -15,11 +15,14 @@ import {
   GenerationPreflightResult,
   GenerationRun,
   GenerationSettings,
+  WorkloadRebalancePlan,
   OfferingGenerationRule,
   schedulingApi,
   Version,
   listAll,
   createInitialDraftVersion,
+  createWorkloadRebalancePlan,
+  workloadRebalancePlanAction,
 } from '@/lib/api/scheduling';
 import { PreflightDiagnostics } from '@/components/PreflightDiagnostics';
 import { GenerationPreview } from '@/components/GenerationPreview';
@@ -116,6 +119,9 @@ export default function Page() {
   const [versionsLoaded, setVersionsLoaded] = useState(false);
   const [timetableMissing, setTimetableMissing] = useState(false);
   const [showGeneratedPreview, setShowGeneratedPreview] = useState(false);
+  const [workloadPlan, setWorkloadPlan] = useState<WorkloadRebalancePlan>();
+  const [workloadBusy, setWorkloadBusy] = useState(false);
+  const [workloadError, setWorkloadError] = useState('');
 
   useEffect(() => {
     if (!generationBusy) return;
@@ -251,6 +257,39 @@ export default function Page() {
     }
   };
 
+  const analyzeWorkload = async () => {
+    if (!source || !UUID_RE.test(source)) return;
+    setWorkloadBusy(true);
+    setWorkloadError('');
+    try {
+      setWorkloadPlan(await createWorkloadRebalancePlan(source, payload()));
+    } catch {
+      setWorkloadError('Workload analysis failed. No faculty or timetable data was changed.');
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const runWorkloadAction = async (action: 'approve'|'apply'|'rollback', scenarioId?: string) => {
+    if (!workloadPlan) return;
+    if (action !== 'approve' && !window.confirm(action === 'apply'
+      ? 'Apply this approved scenario to Course Offering faculty mappings? Existing timetable entries will not be edited. You can roll back the mappings.'
+      : 'Roll back the faculty mapping changes from this plan?')) return;
+    setWorkloadBusy(true);
+    setWorkloadError('');
+    try {
+      const updated = await workloadRebalancePlanAction(workloadPlan.id, action,
+        scenarioId ? {scenario_id: scenarioId} : {});
+      setWorkloadPlan(updated);
+      if (action === 'apply') setPreflightResult(updated.preflight_result);
+    } catch (cause: unknown) {
+      const detail = (cause as {response?: {data?: {detail?: string}}}).response?.data?.detail;
+      setWorkloadError(detail ?? `Could not ${action} the workload plan.`);
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
   const generate = async () => {
     if (!source.trim()) {
       setError('No timetable version is selected. Create a draft version before generating.');
@@ -366,5 +405,27 @@ export default function Page() {
     </> : <div className="grid gap-4 sm:grid-cols-2"><label>Max solve time<select className="mt-1 block w-full rounded border p-2" value={preferences.max_solve_seconds} onChange={event => setPreferences(value => ({ ...value, max_solve_seconds: Number(event.target.value) }))}>{[30, 60, 120, 300].map(seconds => <option key={seconds} value={seconds}>{seconds} seconds</option>)}</select></label><label>Random seed<input className="mt-1 block w-full rounded border p-2" type="number" value={preferences.random_seed} onChange={event => setPreferences(value => ({ ...value, random_seed: Number(event.target.value) }))} /></label></div>}
     <div className="mt-5 flex justify-between"><Button variant="outline" disabled={step === 1} onClick={() => setStep(step - 1)}>Back</Button><Button type="button" disabled={step === 2 && !offerings.length} onClick={() => step < 3 ? setStep(step + 1) : setStep(4)}>{step === 3 ? 'Run Preflight' : 'Continue'}</Button></div>
   </CardContent></Card>}
-  {step === 4 && <Card><CardHeader><CardTitle>Preflight</CardTitle></CardHeader><CardContent><p>Max solve time: {preferences.max_solve_seconds} seconds (CP-SAT only; preprocessing adds time)</p>{preflightResult && <PreflightDiagnostics result={preflightResult} />}{generationBusy && <p className="mt-3 rounded bg-blue-50 p-3 text-sm text-blue-900" role="status">Generation request is active for {generationElapsedSeconds}s. Backend logs report the current preparation, model, and solver stage; the solver limit does not cap preprocessing.</p>}<div className="mt-4 flex gap-2"><Button type="button" onClick={() => setStep(3)} variant="outline">Back</Button><Button type="button" onClick={() => void runPreflight()} disabled={preflightBusy || generationBusy}>{preflightBusy ? 'Checking...' : 'Run Preflight'}</Button>{preflightResult?.valid && <Button type="button" onClick={() => void generate()} disabled={preflightBusy || generationBusy}>{generationBusy ? `Generating... ${generationElapsedSeconds}s elapsed (solver ${preferences.max_solve_seconds}s)` : 'Generate Timetable'}</Button>}</div></CardContent></Card>}</main></AdminLayout>;
+  {step === 4 && <>
+    <Card><CardHeader><CardTitle>Preflight</CardTitle></CardHeader><CardContent>
+      <p>Max solve time: {preferences.max_solve_seconds} seconds (CP-SAT only; preprocessing adds time)</p>
+      {preflightResult && <PreflightDiagnostics result={preflightResult} />}
+      {generationBusy && <p className="mt-3 rounded bg-blue-50 p-3 text-sm text-blue-900" role="status">Generation request is active for {generationElapsedSeconds}s. Backend logs report the current preparation, model, and solver stage; the solver limit does not cap preprocessing.</p>}
+      <div className="mt-4 flex gap-2"><Button type="button" onClick={() => setStep(3)} variant="outline">Back</Button><Button type="button" onClick={() => void runPreflight()} disabled={preflightBusy || generationBusy}>{preflightBusy ? 'Checking...' : 'Run Preflight'}</Button><Button type="button" variant="outline" onClick={() => void analyzeWorkload()} disabled={workloadBusy || generationBusy}>{workloadBusy ? 'Analyzing...' : 'Analyze Workload Scenarios'}</Button>{preflightResult?.valid && <Button type="button" onClick={() => void generate()} disabled={preflightBusy || generationBusy}>{generationBusy ? `Generating... ${generationElapsedSeconds}s elapsed (solver ${preferences.max_solve_seconds}s)` : 'Generate Timetable'}</Button>}</div>
+    </CardContent></Card>
+    {workloadError && <p className="rounded bg-red-50 p-3 text-sm text-red-800" role="alert">{workloadError}</p>}
+    {workloadPlan && <Card><CardHeader><CardTitle>Faculty workload review · {workloadPlan.status}</CardTitle></CardHeader><CardContent className="space-y-4">
+      <p className="rounded bg-amber-50 p-3 text-sm text-amber-950">Analysis is advisory: preflight and candidate screening run, but CP-SAT has not run. It does not establish that a full timetable is feasible. {workloadPlan.analysis.summary.weekly_policy_note}</p>
+      <div className="grid gap-3 sm:grid-cols-3 text-sm"><p>Overloaded: <b>{workloadPlan.analysis.summary.overloaded_count}</b> faculty · {workloadPlan.analysis.summary.total_overloaded_hours} hours above effective capacity</p><p>Underutilized: <b>{workloadPlan.analysis.summary.underutilized_count}</b> faculty · {workloadPlan.analysis.summary.total_available_headroom_hours} hours of weekly headroom</p><p>Section weekly capacity blockers: <b>{workloadPlan.analysis.summary.section_capacity_errors.length}</b></p></div>
+      {!!workloadPlan.analysis.summary.section_capacity_errors.length && <section className="rounded border p-3"><h3 className="font-semibold">Section capacity (separate from faculty)</h3><ul className="mt-2 list-disc pl-5 text-sm">{workloadPlan.analysis.summary.section_capacity_errors.map((item, index) => <li key={`${item.section_id}-${index}`}>{item.message}</li>)}</ul><p className="mt-2 text-xs text-slate-600">Official weekly OFF days are retained. These shortages need authorized additional teaching slots or an approved policy/source-data change.</p></section>}
+      <div className="space-y-3">{workloadPlan.scenarios.map(scenario => <section key={scenario.id} className="rounded border p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">{scenario.title}</h3><span className="text-sm">{scenario.offerings_changed} offerings · {scenario.periods_moved} assigned periods moved · {scenario.overloaded_faculty_after} remaining overloaded</span></div>
+        <p className="mt-1 text-xs text-slate-600">Candidate placements screened: {scenario.preflight.candidate_audit.candidate_placements}; requirements with no candidate: {scenario.preflight.candidate_audit.zero_candidate_requirements.length}. Full CP-SAT not run.</p>
+        {scenario.faculty_comparison.length > 0 && <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th>Faculty</th><th>Before / week</th><th>After / week</th><th>Weekly effective capacity</th></tr></thead><tbody>{scenario.faculty_comparison.map(row => <tr key={row.faculty_id} className="border-t"><td>{row.faculty}</td><td>{row.before_hours}h ({row.before_periods} periods)</td><td>{row.after_hours}h</td><td>{row.capacity_hours}h</td></tr>)}</tbody></table></div>}
+        {scenario.changes.length > 0 ? <ul className="mt-3 list-disc pl-5 text-sm">{scenario.changes.map((move, index) => <li key={`${move.course_offering_id}-${index}`}>{move.section} · {move.course_code}: {move.periods} period(s), {move.from_faculty} → {move.to_faculty}; qualification evidence: existing assignment to same course. {move.block_size > 1 ? `Practical block ${move.block_size}; ${move.available_block_occurrences} available windows screened.` : ''}</li>)}</ul> : <p className="mt-3 text-sm">No safe reassignment was identified for this strategy.</p>}
+        <details className="mt-2 text-sm"><summary className="cursor-pointer">Trade-offs and preflight findings</summary><ul className="mt-2 list-disc pl-5">{Object.entries(scenario.tradeoffs).map(([key,value]) => <li key={key}><b>{key}:</b> {value}</li>)}</ul>{scenario.preflight.errors.length > 0 && <ul className="mt-2 list-disc pl-5">{scenario.preflight.errors.slice(0,12).map((item,index) => <li key={`${item.code}-${index}`}>{item.message}</li>)}</ul>}</details>
+        {workloadPlan.status === 'DRAFT' && <Button className="mt-3" type="button" disabled={workloadBusy || !scenario.changes.length} onClick={() => void runWorkloadAction('approve', scenario.id)}>Administrator: approve this scenario</Button>}
+      </section>)}</div>
+      {workloadPlan.status === 'APPROVED' && <div className="flex flex-wrap gap-2"><p className="w-full text-sm text-amber-900">Approval records the selected plan. Applying changes CourseOffering faculty mappings only; it does not alter entries or publish a version.</p><Button type="button" disabled={workloadBusy} onClick={() => void runWorkloadAction('apply')}>Apply approved mappings</Button></div>}
+      {workloadPlan.status === 'APPLIED' && <div className="rounded border p-3"><p className="text-sm">Mappings applied. Fresh preflight is shown above. A complete CP-SAT generation and final validation are still required; no timetable was generated or published.</p><Button className="mt-2" type="button" variant="outline" disabled={workloadBusy} onClick={() => void runWorkloadAction('rollback')}>Roll back mapping changes</Button></div>}
+    </CardContent></Card>}
+  </>}</main></AdminLayout>;
 }

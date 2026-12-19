@@ -33,7 +33,7 @@ const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 const weekdaysFull = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const ordinal = (n: number) => ({ 1: 'First', 2: 'Second', 3: 'Third', 4: 'Fourth', 5: 'Fifth' }[n] ?? `${n}th`);
 const roman = (n: number) => ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'][n] ?? String(n);
-const typePrefix = (type: string) => type === 'LECTURE' ? 'L' : ['PRACTICAL', 'LAB'].includes(type) ? 'P' : type === 'LIBRARY' ? 'LIB' : type === 'TUTORIAL' ? 'T' : type;
+const typePrefix = (type: string) => type === 'LECTURE' ? 'L' : ['PRACTICAL', 'LAB'].includes(type) ? 'P' : type === 'TUTORIAL' ? 'T' : type;
 const timeLabel = (slot: OfficialSlot) => {
   const hour = (value: string) => {
     const n = Number(value.split(':')[0]);
@@ -42,7 +42,7 @@ const timeLabel = (slot: OfficialSlot) => {
   return `${hour(slot.start_time)} to ${hour(slot.end_time)}`;
 };
 const metadata = (entry: OfficialEntry) => {
-  if (entry.entry_type === 'LIBRARY') return 'LIB';
+  if (entry.entry_type === 'LIBRARY') return 'NON-TEACHING ENTRY - REVIEW';
   const initials = [...new Set((entry.faculty_assignments ?? []).map(x => x.initials?.trim()).filter(Boolean))].join('+');
   const parts = [typePrefix(entry.entry_type), entry.course?.short_code || entry.course?.code, initials].filter(Boolean);
   if (entry.delivery_mode !== 'ONLINE' && entry.room_code) parts.push(entry.room_code);

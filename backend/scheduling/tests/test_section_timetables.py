@@ -180,7 +180,31 @@ def test_official_compact_metadata_includes_room_only_for_physical_entries(secti
 
 
 def test_official_metadata_does_not_invent_library_row(section_scope_data):
-    from scheduling.section_timetables import _detail_data
+    from scheduling.section_timetables import _compact_metadata, _detail_data
+    data = section_scope_data
+    ScheduleEntry.objects.create(
+        version=data['published'], section=data['section'], course_offering=data['offering'],
+        weekday=0, start_slot=data['slot'], entry_type='LIBRARY',
+    )
 
-    entries = _detail_data(section_scope_data['section'])['entries']
+    entries = _detail_data(data['section'])['entries']
     assert all(entry['entry_type'] != 'LIBRARY' for entry in entries)
+    assert _compact_metadata({'entry_type': 'LIBRARY'}) != 'LIB'
+
+
+def test_workbook_lib_reservation_preview_expands_merged_periods_without_writes(section_scope_data):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from scheduling.models import TimetableSourceReservation
+    from scheduling.services.lib_reservation_import import preview_lib_reservations
+    data=section_scope_data
+    second=TimeSlot.objects.create(template=data['slot'].template,label='10:00-11:00',start_time='10:00',end_time='11:00',order=2)
+    workbook=Workbook();sheet=workbook.active;sheet.title='CS-1A'
+    sheet.cell(6,3).value='09:00 AM';sheet.cell(6,4).value='10:00 AM'
+    sheet.cell(7,2).value='Monday';sheet.merge_cells('C7:D7');sheet.cell(7,3).value=' LiB '
+    stream=BytesIO();workbook.save(stream);stream.seek(0)
+    report=preview_lib_reservations(data['draft'],stream,'official.xlsx')
+    assert report['issues']==[] and report['reservation_count']==2
+    assert report['annotations'][0]['source_cell']=='C7' and report['annotations'][0]['period_span']==2
+    assert [slot['id'] for slot in report['annotations'][0]['time_slots']]==[str(data['slot'].pk),str(second.pk)]
+    assert TimetableSourceReservation.objects.count()==0
