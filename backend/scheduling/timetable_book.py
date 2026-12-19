@@ -16,6 +16,7 @@ from scheduling.section_timetables import _coordinator, _managed_sections, _vali
 PAGE_W, PAGE_H = 842, 595
 YELLOW = (1.0, 0.8, 0.0)
 WHITE = (1, 1, 1)
+GREY = (0.94, 0.94, 0.94)
 DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']
 YEAR_NAMES = {1: 'First', 2: 'Second', 3: 'Third', 4: 'Fourth'}
 ROMAN = {1: 'I', 2: 'II', 3: 'III', 4: 'IV', 5: 'V', 6: 'VI', 7: 'VII', 8: 'VIII'}
@@ -80,7 +81,7 @@ def _semester_number(section):
     return section.year * 2 - offset
 
 
-def _draw_page(section, slots, entries, reservations, offerings):
+def _draw_page(section, slots, entries, reservations, offerings, trainings=()):
     canvas = _Canvas()
     program = section.program
     degree = 'M.Tech' if program.code.upper().startswith('MTECH') else 'B.Tech'
@@ -136,6 +137,13 @@ def _draw_page(section, slots, entries, reservations, offerings):
         if reservation.time_slot_id in index_by_slot:
             cells[(reservation.weekday, index_by_slot[reservation.time_slot_id])].append(('LIB', 1))
 
+    # Training replaces whatever is in its periods: {(weekday, slot index)} is left for the merged boxes.
+    taken = {(day, index) for days, first, length, _ in trainings for day in days
+             for index in range(first, first + length)}
+    for key in list(cells):
+        cells[key] = [(label, block) for label, block in cells[key]
+                      if not any((key[0], key[1] + step) in taken for step in range(block))]
+
     for day, day_label in enumerate(DAYS):
         y = top - head_h - (day + 1) * row_h
         canvas.rect(grid_left, y, day_w, row_h)
@@ -147,7 +155,7 @@ def _draw_page(section, slots, entries, reservations, offerings):
                 canvas.rect(x, y, width, row_h)
                 canvas.fitted(x, y + row_h / 2 - 4, width, 'LUNCH'[day], 11, True)
                 continue
-            if index < covered_until:
+            if index < covered_until or (day, index) in taken:
                 continue
             items = cells.get((day, index), [])
             span = min(max((block for _, block in items), default=1), len(slots) - index)
@@ -157,6 +165,23 @@ def _draw_page(section, slots, entries, reservations, offerings):
             for line, (label, _) in enumerate(items):
                 baseline = y + row_h / 2 - 3 + (len(items) - 1) * 4.5 - line * 9
                 canvas.fitted(x, baseline, width, label, 8.5)
+
+    for days, first, length, lines in trainings:
+        runs = []
+        for day in sorted(days):
+            if runs and runs[-1][-1] == day - 1:
+                runs[-1].append(day)
+            else:
+                runs.append([day])
+        x, width = xs[first], sum(widths[first:first + length])
+        for run in runs:
+            height = row_h * len(run)
+            y = top - head_h - (run[-1] + 1) * row_h
+            canvas.rect(x, y, width, height, GREY)
+            shown = lines if height >= 14 * len(lines) else [' '.join(lines[:-1])]
+            for number, text in enumerate(shown):
+                baseline = y + height / 2 - 4 + (len(shown) - 1) * 7 - number * 14
+                canvas.fitted(x, baseline, width, text, 11, number < len(shown) - 1 or len(shown) == 1)
 
     table_w = right - left
     coordinator = _coordinator(section)
@@ -230,16 +255,21 @@ def _build_pdf(pages):
     return bytes(pdf)
 
 
-def build_timetable_book(sections):
-    """Return (pdf_bytes, semester) for the published Even Semester, or None."""
-    semester = Semester.objects.select_related('session').filter(type='EVEN').order_by('-start_date').first()
+def build_timetable_book(sections, version=None, trainings=None):
+    """Return (pdf_bytes, semester) for the published Even Semester, or None.
+
+    For a training PDF pass its base version and {section_id: [(weekdays, first slot id, periods, lines)]}.
+    """
+    semester = version.timetable.semester if version else \
+        Semester.objects.select_related('session').filter(type='EVEN').order_by('-start_date').first()
     if not semester:
         return None
     versions = {}
-    for version in TimetableVersion.objects.select_related('timetable').filter(
+    published = [version] if version else TimetableVersion.objects.select_related('timetable').filter(
         status=TimetableVersion.Status.PUBLISHED, timetable__active=True, timetable__semester=semester,
-    ).order_by('published_at', 'version_no'):
-        versions[version.timetable.department_id] = version
+    ).order_by('published_at', 'version_no')
+    for item in published:
+        versions[item.timetable.department_id] = item
 
     sections = list(sections.filter(semester=semester).select_related(
         'program__department__institution', 'semester__session', 'coordinator',
@@ -273,7 +303,10 @@ def build_timetable_book(sections):
         if not entries[key]:
             continue
         slots = slots_by_template[entries[key][0].start_slot.template_id]
-        pages.append(_draw_page(section, slots, entries[key], reservations[key], offerings[section.pk]))
+        position = {slot.pk: index for index, slot in enumerate(slots)}
+        training = [(days, position[start], length, lines)
+                    for days, start, length, lines in (trainings or {}).get(section.pk, []) if start in position]
+        pages.append(_draw_page(section, slots, entries[key], reservations[key], offerings[section.pk], training))
     return (_build_pdf(pages), semester) if pages else None
 
 

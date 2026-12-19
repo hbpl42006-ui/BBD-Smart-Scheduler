@@ -3,12 +3,13 @@
 Equal priority resource collisions are publication errors. Filters apply after
 resolution so a displaced regular class releases its faculty and room.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
-from common.models import TimeSlot
 from faculty.models import FacultyAvailability
 from rooms.models import RoomAvailability
 from scheduling.models import ScheduleEntry, TemporaryScheduleBlock, TemporarySchedulePlan
@@ -37,7 +38,17 @@ def dates(start, end):
 
 
 def slots(start, length):
-    calendar = list(TimeSlot.objects.filter(template_id=start.template_id).order_by('order', 'pk'))
+    cache = _DAY_CACHE.get()
+    if cache is None:
+        return _slot_window(start, length)
+    key = ('slots', start.pk, length)
+    if key not in cache:
+        cache[key] = _slot_window(start, length)
+    return cache[key]
+
+
+def _slot_window(start, length):
+    calendar = sorted(start.template.slots.all(), key=lambda item: (item.order, str(item.pk)))
     index = next((i for i, item in enumerate(calendar) if item.pk == start.pk), None)
     if index is None or length < 1 or index + length > len(calendar):
         return []
@@ -49,10 +60,33 @@ def rank(block):
     return (int(block.specific_date is not None), block.plan.priority)
 
 
+_DAY_CACHE = ContextVar('base_entries_cache', default=None)
+
+
+@contextmanager
+def cached_base_entries():
+    """Within this block the regular classes of each weekday are read once, not once per date."""
+    if _DAY_CACHE.get() is not None:
+        yield
+        return
+    token = _DAY_CACHE.set({})
+    try:
+        yield
+    finally:
+        _DAY_CACHE.reset(token)
+
+
 def base_entries(version, day):
-    return list(ScheduleEntry.objects.filter(version=version, weekday=day.weekday()).select_related(
+    cache = _DAY_CACHE.get()
+    key = (version.pk, day.weekday())
+    if cache is not None and key in cache:
+        return cache[key]
+    rows = list(ScheduleEntry.objects.filter(version=version, weekday=day.weekday()).select_related(
         'section__program', 'section__semester__session', 'course_offering__course', 'start_slot__template', 'room'
     ).prefetch_related('faculty_assignments__faculty__user', 'start_slot__template__slots'))
+    if cache is not None:
+        cache[key] = rows
+    return rows
 
 
 def active_blocks(version, day, include_plan=None):
@@ -181,8 +215,8 @@ def validate_temporary_plan(plan):
                         entry_id=str(entry.pk), slot=str(next(iter(overlap)))))
                 if block.room_id and entry.room_id == block.room_id:
                     errors.append(issue('ROOM_CONFLICT', 'Room is occupied by an effective regular class.', day, block,
-                        room=str(block.room_id), slot=str(next(iter(overlap)))))
-                common = set(block.faculty.values_list('pk', flat=True)) & set(entry.faculty_assignments.values_list('faculty_id', flat=True))
+                        room=str(block.room_id), entry_id=str(entry.pk), slot=str(next(iter(overlap)))))
+                common = {f.pk for f in block.faculty.all()} & {a.faculty_id for a in entry.faculty_assignments.all()}
                 if common:
                     errors.append(issue('FACULTY_CONFLICT', 'Trainer teaches an effective regular class.', day, block,
                         faculty=str(next(iter(common))), slot=str(next(iter(overlap)))))
@@ -216,13 +250,15 @@ def validate_temporary_plan(plan):
     return list({(e['code'], e['date'], e['block_id'], e.get('other_block'), e.get('slot')): e for e in errors}.values())
 
 
+@cached_base_entries()
 def plan_impact(plan):
     errors = validate_temporary_plan(plan)
     events, overridden, rooms, faculty, warnings = [], {}, set(), set(), []
     expected_by_course = {}
     included_sections = set(plan.sections.values_list('pk', flat=True))
     for day in dates(plan.start_date, plan.end_date):
-        for entry in base_entries(plan.base_timetable_version, day):
+        day_base = base_entries(plan.base_timetable_version, day)
+        for entry in day_base:
             if entry.section_id in included_sections:
                 key = (entry.section_id, entry.course_offering_id)
                 bucket = expected_by_course.setdefault(key, {'section': str(entry.section),
@@ -248,7 +284,7 @@ def plan_impact(plan):
                 rooms.add(block.room_id)
             faculty.update(block.faculty.values_list('pk', flat=True))
             if block.override_regular_class:
-                for entry in base_entries(plan.base_timetable_version, day):
+                for entry in day_base:
                     if entry.section_id == block.section_id and ids & {s.pk for s in slots(entry.start_slot, entry.block_length)}:
                         overridden[(day, entry.pk)] = {'date': day.isoformat(), 'section': str(entry.section),
                             'entry_id': str(entry.pk), 'course': entry.course_offering.course.code,
