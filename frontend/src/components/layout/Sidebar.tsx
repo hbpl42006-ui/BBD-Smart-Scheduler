@@ -4,10 +4,11 @@ import * as React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
-import { me } from '@/lib/api/auth';
+import { me, logout } from '@/lib/api/auth';
 import type { Role } from '@/lib/permissions';
 import { canReviewTimetables } from '@/lib/permissions';
 import {
+  LogOut, BookOpen, Users, GraduationCap, DoorOpen, CalendarRange, Layers, Library, BarChart3, ListChecks,
   LayoutDashboard,
   Settings,
   Building,
@@ -21,6 +22,7 @@ import {
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -35,23 +37,22 @@ const navItems = [
   { title: 'Dashboard', url: '/dashboard', icon: LayoutDashboard, group: 'Workspace' },
   { title: 'My Timetable', url: '/my-timetable', icon: CalendarDays, group: 'Scheduling' },
   { title: 'My Workload', url: '/my-workload', icon: CalendarDays, group: 'Scheduling' },
-  { title: 'Academic Setup', url: '/academic-setup', icon: Settings, group: 'Academic Setup', items: [
-    { title: 'Sessions', url: '/academic-setup/sessions' }, { title: 'Semesters', url: '/academic-setup/semesters' },
-    { title: 'Programs', url: '/academic-setup/programs' }, { title: 'Courses', url: '/courses' },
-    { title: 'Sections', url: '/academic-setup/sections' }, { title: 'Faculty', url: '/faculty' },
-    { title: 'Rooms & Labs', url: '/rooms-labs' }, { title: 'Time Slots', url: '/time-slots' },
-    { title: 'Course Offerings', url: '/course-offerings' },
-  ] },
+  { title: 'Sessions', url: '/academic-setup/sessions', icon: CalendarRange, group: 'Academic Setup' },
+  { title: 'Semesters', url: '/academic-setup/semesters', icon: Layers, group: 'Academic Setup' },
+  { title: 'Programs', url: '/academic-setup/programs', icon: Library, group: 'Academic Setup' },
+  { title: 'Courses', url: '/courses', icon: BookOpen, group: 'Academic Setup' },
+  { title: 'Sections', url: '/academic-setup/sections', icon: GraduationCap, group: 'Academic Setup' },
+  { title: 'Faculty', url: '/faculty', icon: Users, group: 'Academic Setup' },
+  { title: 'Rooms & Labs', url: '/rooms-labs', icon: DoorOpen, group: 'Academic Setup' },
+  { title: 'Time Slots', url: '/time-slots', icon: Clock, group: 'Academic Setup' },
+  { title: 'Course Offerings', url: '/course-offerings', icon: ListChecks, group: 'Academic Setup' },
   { title: 'Faculty Availability', url: '/faculty-arrangements/availability', icon: Clock, group: 'Scheduling' },
   { title: 'Timetables', url: '/timetables', icon: Table, group: 'Scheduling' },
   { title: 'Temporary Schedules', url: '/temporary-schedules', icon: CalendarDays, group: 'Scheduling' },
   { title: 'Section Timetables', url: '/section-timetables', icon: CalendarDays, group: 'Scheduling' },
   { title: 'Room Allocation', url: '/room-allocation', icon: Building, group: 'Scheduling' },
-  { title: 'Faculty Arrangements', url: '/faculty-arrangements', icon: CalendarDays, group: 'Operations', items: [
-    { title: 'Arrangements', url: '/faculty-arrangements' },
-    { title: 'Faculty Availability', url: '/faculty-arrangements/availability' },
-  ] },
-  { title: 'Faculty Workload', url: '/faculty-workload', icon: CalendarDays, group: 'Scheduling' },
+  { title: 'Faculty Arrangements', url: '/faculty-arrangements', icon: CalendarDays, group: 'Operations' },
+  { title: 'Faculty Workload', url: '/faculty-workload', icon: BarChart3, group: 'Scheduling' },
   { title: 'Workload Policies', url: '/faculty-workload-policies', icon: Settings, group: 'Scheduling' },
   { title: 'Reports', url: '/reports', icon: FileText, group: 'Reporting' },
   { title: 'Notifications', url: '/notifications', icon: Bell, group: 'System' },
@@ -59,6 +60,8 @@ const navItems = [
   { title: 'Approvals', url: '/approvals', icon: FileText, group: 'System' },
   { title: 'Academic Reconciliation', url: '/academic-reconciliation', icon: ClipboardCheck, group: 'Academic Setup' },
 ];
+
+const GROUPS = ['Workspace', 'Scheduling', 'Operations', 'Academic Setup', 'Reporting', 'System'];
 
 export function AppSidebar() {
   const pathname = usePathname();
@@ -76,39 +79,30 @@ export function AppSidebar() {
           <div><div className="font-semibold tracking-tight">BBD Smart Scheduler</div><div className="text-[10px] uppercase tracking-wider text-slate-500">Academic management</div></div>
         </div>
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel className="px-3 text-[10px] uppercase tracking-widest text-slate-400">Workspace</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {visibleItems.map((item, index) => (
-                <SidebarMenuItem key={item.title}>
-                  {(index===0 || visibleItems[index-1].group!==item.group) && <SidebarGroupLabel className="mt-3 px-2 text-[10px] uppercase tracking-widest text-slate-400">{item.group}</SidebarGroupLabel>}
-                  <SidebarMenuButton isActive={pathname === item.url || !!(item.items && pathname.startsWith(item.url))}>
-                    <Link href={item.url} onClick={closeMobile} className="flex w-full items-center gap-2">
+      <SidebarContent className="pb-4">
+        {GROUPS.map(group => {
+          const items = visibleItems.filter(item => item.group === group);
+          if (!items.length) return null;
+          return <SidebarGroup key={group}>
+            <SidebarGroupLabel className="px-3 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{group}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu className="gap-1">
+                {items.map(item => (
+                  <SidebarMenuItem key={item.url}>
+                    <SidebarMenuButton isActive={pathname === item.url} className="h-11 rounded-xl data-[active]:bg-blue-50 data-[active]:text-blue-800 md:h-9" render={<Link href={item.url} onClick={closeMobile} />}>
                       <item.icon className="h-4 w-4" />
                       <span>{item.title}</span>
-                    </Link>
-                  </SidebarMenuButton>
-                  {item.items && (
-                    <SidebarMenu className="pl-4 mt-1 space-y-1">
-                      {item.items.map((subItem) => (
-                        <SidebarMenuItem key={subItem.title}>
-                          <SidebarMenuButton isActive={pathname === subItem.url}>
-                            <Link href={subItem.url} onClick={closeMobile} className="flex w-full items-center">
-                              <span>{subItem.title}</span>
-                            </Link>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      ))}
-                    </SidebarMenu>
-                  )}
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>;
+        })}
       </SidebarContent>
+      <SidebarFooter className="border-t border-slate-200 p-3">
+        <button onClick={logout} className="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 hover:bg-red-50"><LogOut className="h-4 w-4" />Sign out</button>
+      </SidebarFooter>
     </Sidebar>
   );
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, Building2, CalendarDays, CheckCircle2, Clock3, GraduationCap, Plus, Users } from 'lucide-react';
+import { BookOpen, Building2, CalendarDays, CheckCircle2, Clock3, GraduationCap, Users } from 'lucide-react';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -33,15 +33,18 @@ export default function DashboardPage() {
     ['Course offerings', counts.course_offerings ?? 0, CheckCircle2],
   ];
 
-  return <AdminLayout><Header title="Dashboard" /><main className="p-3 sm:p-5 md:p-8">
-    <h2 className="mb-2 text-xl sm:text-2xl md:text-3xl font-semibold">Academic operations at a glance</h2>
-    <p className="mb-4 sm:mb-8 text-sm text-slate-500">Live data from the scheduling service.</p>
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{metrics.map(([label, value, Icon]) => <Card key={label}><CardContent className="p-5"><div className="flex items-center justify-between"><p className="text-xs uppercase text-slate-500">{label}</p><Icon className="h-5 w-5 text-blue-700" /></div><p className="mt-4 text-lg font-semibold">{value}</p></CardContent></Card>)}</div>
-    <div className="mt-6 grid gap-6 xl:grid-cols-2">
-      <Card><CardHeader><CardTitle>Current academic setup</CardTitle></CardHeader><CardContent className="grid grid-cols-2 gap-3">{[['sections', 'Sections'], ['faculty', 'Faculty'], ['rooms', 'Rooms'], ['courses', 'Courses']].map(([key, label]) => <div key={key} className="rounded border p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-2 font-medium">{counts[key] ?? 0}</p></div>)}</CardContent></Card>
-      <Card><CardHeader><CardTitle>Timetable readiness</CardTitle></CardHeader><CardContent className="space-y-3">{Object.entries(data?.readiness ?? {}).map(([key, ready]) => <p key={key} className="text-sm"><span className={`mr-2 inline-block h-3 w-3 rounded-full ${ready ? 'bg-green-500' : 'bg-slate-300'}`} />{key.replaceAll('_', ' ')}</p>)}</CardContent></Card>
-    </div>
+  return <AdminLayout><Header title="Dashboard" /><main className="p-4 sm:p-5 md:p-8">
+    <section className="rounded-3xl bg-gradient-to-br from-[#0b2559] via-[#143d8c] to-[#2563eb] p-5 text-white shadow-lg shadow-blue-900/20 sm:p-8">
+      <h2 className="text-xl font-semibold tracking-tight sm:text-2xl md:text-3xl">Academic operations at a glance</h2>
+      <p className="mt-1 text-sm text-blue-100">Live data from the scheduling service.</p>
+      <div className="mt-5 grid grid-cols-2 gap-3 xl:grid-cols-4">{metrics.map(([label, value, Icon]) => <div key={label} className="rounded-2xl bg-white/10 p-3 ring-1 ring-white/15 sm:p-4"><Icon className="h-5 w-5 text-amber-300" /><p className="mt-3 text-lg font-semibold leading-tight">{value}</p><p className="mt-1 text-[11px] uppercase tracking-wide text-blue-100">{label}</p></div>)}</div>
+    </section>
     {role === 'FACULTY' && <div className="mt-6"><ArrangementAttendanceSection /></div>}
-    <Card className="mt-6"><CardHeader><CardTitle>Quick actions</CardTitle></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{actions.filter(([, , , kind]) => allowed(kind)).map(([label, href, Icon]) => <Link href={href} key={label} className="flex items-center gap-3 rounded border p-4 text-sm"><Icon className="h-4 w-4 text-blue-700" />{label}<Plus className="ml-auto h-4 w-4" /></Link>)}</CardContent></Card>
+    <h3 className="mb-3 mt-6 text-sm font-semibold text-slate-900">Quick actions</h3>
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">{actions.filter(([, , , kind]) => allowed(kind)).map(([label, href, Icon]) => <Link href={href} key={label} className="flex items-center gap-3 rounded-2xl border border-slate-200/70 bg-white p-3 text-sm font-medium shadow-sm transition active:scale-[0.98] hover:shadow-md"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Icon className="h-5 w-5" /></span>{label}</Link>)}</div>
+    <div className="mt-6 grid gap-4 xl:grid-cols-2">
+      <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle>Current academic setup</CardTitle></CardHeader><CardContent className="grid grid-cols-2 gap-3">{[['sections', 'Sections'], ['faculty', 'Faculty'], ['rooms', 'Rooms'], ['courses', 'Courses']].map(([key, label]) => <div key={key} className="rounded-xl bg-slate-50 p-4"><p className="text-2xl font-semibold tabular-nums text-slate-900">{counts[key] ?? 0}</p><p className="mt-1 text-xs text-slate-500">{label}</p></div>)}</CardContent></Card>
+      <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle>Timetable readiness</CardTitle></CardHeader><CardContent className="flex flex-wrap gap-2">{Object.entries(data?.readiness ?? {}).map(([key, ready]) => <span key={key} className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium capitalize ${ready ? 'bg-green-50 text-green-800' : 'bg-slate-100 text-slate-500'}`}><span className={`h-2 w-2 rounded-full ${ready ? 'bg-green-500' : 'bg-slate-400'}`} />{key.replaceAll('_', ' ')}</span>)}</CardContent></Card>
+    </div>
   </main></AdminLayout>;
 }

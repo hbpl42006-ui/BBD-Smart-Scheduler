@@ -1,6 +1,7 @@
 'use client';
 import React from 'react';
 import { AppSidebar } from './Sidebar';
+import { BottomNav } from './BottomNav';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import {useEffect,useState} from 'react';
 import {useRouter} from 'next/navigation';
@@ -14,9 +15,10 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
     <SidebarProvider>
       <div className="flex h-screen overflow-hidden bg-zinc-50 w-full">
         <AppSidebar />
-        <main className="flex-1 flex flex-col h-screen overflow-y-auto overflow-x-hidden w-full min-w-0">
+        <main className="flex-1 flex flex-col h-screen overflow-y-auto overflow-x-hidden w-full min-w-0 pb-20 md:pb-0">
           {children}
         </main>
+        <BottomNav />
       </div>
     </SidebarProvider>
   );
