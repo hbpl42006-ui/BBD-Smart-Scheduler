@@ -388,3 +388,11 @@
   .faculty-entry-cell { min-height: 70px; padding: 5px; font-size: 10px; }
   .faculty-empty-cell { min-height: 48px; font-size: 10px; }
 }
+
+@media screen and (max-width: 767px) {
+  [data-mobile="true"] [data-sidebar="content"] { scrollbar-width: thin; }
+  .workload-sheet { padding: 8px; }
+  .workload-identity { grid-template-columns: 1fr; }
+  .workload-summary > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workload-table th:first-child { position: sticky; left: 0; z-index: 1; width: 80px; background: #fff; }
+}

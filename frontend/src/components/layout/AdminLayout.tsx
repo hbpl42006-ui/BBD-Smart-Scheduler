@@ -13,9 +13,9 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
   if(!ready)return <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading session…</div>;
   return (
     <SidebarProvider>
-      <div className="flex h-screen overflow-hidden bg-zinc-50 w-full">
+      <div className="flex h-dvh overflow-hidden bg-zinc-50 w-full">
         <AppSidebar />
-        <main className="flex-1 flex flex-col h-screen overflow-y-auto overflow-x-hidden w-full min-w-0 pb-20 md:pb-0">
+        <main className="flex-1 flex flex-col h-dvh overflow-y-auto overflow-x-hidden w-full min-w-0 pb-20 md:pb-0">
           {children}
         </main>
         <BottomNav />

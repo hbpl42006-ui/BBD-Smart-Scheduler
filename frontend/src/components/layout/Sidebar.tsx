@@ -46,13 +46,13 @@ const navItems = [
   { title: 'Rooms & Labs', url: '/rooms-labs', icon: DoorOpen, group: 'Academic Setup' },
   { title: 'Time Slots', url: '/time-slots', icon: Clock, group: 'Academic Setup' },
   { title: 'Course Offerings', url: '/course-offerings', icon: ListChecks, group: 'Academic Setup' },
+  { title: 'Faculty Workload', url: '/faculty-workload', icon: BarChart3, group: 'Scheduling' },
   { title: 'Faculty Availability', url: '/faculty-arrangements/availability', icon: Clock, group: 'Scheduling' },
   { title: 'Timetables', url: '/timetables', icon: Table, group: 'Scheduling' },
   { title: 'Temporary Schedules', url: '/temporary-schedules', icon: CalendarDays, group: 'Scheduling' },
   { title: 'Section Timetables', url: '/section-timetables', icon: CalendarDays, group: 'Scheduling' },
   { title: 'Room Allocation', url: '/room-allocation', icon: Building, group: 'Scheduling' },
   { title: 'Faculty Arrangements', url: '/faculty-arrangements', icon: CalendarDays, group: 'Operations' },
-  { title: 'Faculty Workload', url: '/faculty-workload', icon: BarChart3, group: 'Scheduling' },
   { title: 'Workload Policies', url: '/faculty-workload-policies', icon: Settings, group: 'Scheduling' },
   { title: 'Reports', url: '/reports', icon: FileText, group: 'Reporting' },
   { title: 'Notifications', url: '/notifications', icon: Bell, group: 'System' },
@@ -74,22 +74,22 @@ export function AppSidebar() {
   return (
     <Sidebar className="no-print">
       <SidebarHeader className="border-b border-slate-200">
-        <div className="flex items-center gap-3 px-4 py-5">
+        <div className="flex items-center gap-3 px-4 py-3 md:py-5">
           <Image src="/logo.png" alt="BBD Smart Scheduler" width={36} height={36} className="h-9 w-9 rounded-lg object-contain" priority />
           <div><div className="font-semibold tracking-tight">BBD Smart Scheduler</div><div className="text-[10px] uppercase tracking-wider text-slate-500">Academic management</div></div>
         </div>
       </SidebarHeader>
-      <SidebarContent className="pb-4">
+      <SidebarContent className="overscroll-contain pb-4">
         {GROUPS.map(group => {
           const items = visibleItems.filter(item => item.group === group);
           if (!items.length) return null;
-          return <SidebarGroup key={group}>
+          return <SidebarGroup key={group} className="py-1 md:py-2">
             <SidebarGroupLabel className="px-3 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{group}</SidebarGroupLabel>
             <SidebarGroupContent>
-              <SidebarMenu className="gap-1">
+              <SidebarMenu className="gap-0.5 md:gap-1">
                 {items.map(item => (
                   <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton isActive={pathname === item.url} className="h-11 rounded-xl data-[active]:bg-blue-50 data-[active]:text-blue-800 md:h-9" render={<Link href={item.url} onClick={closeMobile} />}>
+                    <SidebarMenuButton isActive={pathname === item.url} className="h-10 rounded-xl data-[active]:bg-blue-50 data-[active]:text-blue-800 md:h-9" render={<Link href={item.url} onClick={closeMobile} />}>
                       <item.icon className="h-4 w-4" />
                       <span>{item.title}</span>
                     </SidebarMenuButton>
@@ -100,7 +100,7 @@ export function AppSidebar() {
           </SidebarGroup>;
         })}
       </SidebarContent>
-      <SidebarFooter className="border-t border-slate-200 p-3">
+      <SidebarFooter className="border-t border-slate-200 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:p-3">
         <button onClick={logout} className="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 hover:bg-red-50"><LogOut className="h-4 w-4" />Sign out</button>
       </SidebarFooter>
     </Sidebar>
