@@ -59,6 +59,7 @@ class Section(models.Model):
     coordinator = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='coordinated_sections')
     coordinator_name = models.CharField(max_length=255, blank=True, default='')
     coordinator_mobile = models.CharField(max_length=25, blank=True, default='')
+    signatories = models.JSONField(default=dict, blank=True)
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -189,6 +190,7 @@ class CourseOffering(models.Model):
     
     weekly_periods = models.PositiveIntegerField()
     default_class_type = models.CharField(max_length=20, choices=ClassType.choices, default=ClassType.LECTURE)
+    timetable_label = models.CharField(max_length=32, blank=True, default='')
     required_block_size = models.PositiveIntegerField(default=1)
     allow_remainder_period = models.BooleanField(default=False)
     room_type_requirement = models.CharField(max_length=50, blank=True)

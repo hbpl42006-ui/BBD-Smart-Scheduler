@@ -8,6 +8,7 @@ import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { apiClient } from '@/lib/api/client';
 import { me } from '@/lib/api/auth';
+import { DownloadAllTimetablesButton } from '@/components/DownloadAllTimetablesButton';
 import { OfficialSectionTimetable, type OfficialTimetableData } from '@/components/OfficialSectionTimetable';
 
 type Choice = { id: string; name: string; code?: string; type?: string };
@@ -108,6 +109,7 @@ export default function SectionTimetablesPage() {
   return <AdminLayout><Header title="Section Timetables"/><main className="section-timetable-page p-3 sm:p-5 md:p-8">
     <div className="section-no-print mb-5 flex flex-wrap items-end justify-between gap-4">
       <div><h1 className="text-2xl font-semibold tracking-tight text-slate-900">Section Timetables</h1><p className="mt-1 text-sm text-slate-500">View, manage, print and download section-wise academic timetables.</p></div>
+      <DownloadAllTimetablesButton/>
       {detail && <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => window.print()}><Printer className="mr-2 h-4 w-4"/>Print</Button><Button variant="outline" onClick={() => void downloadPdf()}><Download className="mr-2 h-4 w-4"/>Download PDF</Button><Button variant="outline" onClick={() => void shareTimetable()}><Share2 className="mr-2 h-4 w-4"/>Share</Button></div>}
     </div>
     {notice && <p role="status" className="section-no-print mb-4 rounded-md border bg-white px-4 py-3 text-sm">{notice}</p>}
