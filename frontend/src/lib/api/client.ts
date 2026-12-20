@@ -31,6 +31,7 @@ apiClient.interceptors.response.use(
   },
   async (error) => {
     if (error.config?.url?.includes('/generation-runs/')) console.error('[GEN CLIENT] generation request failed', { url: error.config.url, status: error.response?.status, data: error.response?.data, message: error.message });
+    if (error.response?.status === 403 && error.response.data?.code === 'password_change_required' && typeof window !== 'undefined' && window.location.pathname !== '/change-password') window.location.href = '/change-password';
     if (error.response?.status === 401 && typeof window !== 'undefined' && !error.config?.url?.includes('/auth/')) {
       const refresh = localStorage.getItem('refresh_token');
       if (refresh && !error.config?.headers?.['X-Retry']) {

@@ -9,7 +9,7 @@ import {me} from '@/lib/api/auth';
 
 export function AdminLayout({ children }: { children: React.ReactNode }) {
   const router=useRouter(); const [ready,setReady]=useState(false);
-  useEffect(()=>{me().then(()=>setReady(true)).catch(()=>router.replace('/login'))},[router]);
+  useEffect(()=>{me().then(user=>user.must_change_password?router.replace('/change-password'):setReady(true)).catch(()=>router.replace('/login'))},[router]);
   if(!ready)return <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading session…</div>;
   return (
     <SidebarProvider>

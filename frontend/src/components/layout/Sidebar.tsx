@@ -8,7 +8,7 @@ import { me, logout } from '@/lib/api/auth';
 import type { Role } from '@/lib/permissions';
 import { canReviewTimetables } from '@/lib/permissions';
 import {
-  LogOut, BookOpen, Users, GraduationCap, DoorOpen, CalendarRange, Layers, Library, BarChart3, ListChecks,
+  LogOut, KeyRound, BookOpen, Users, GraduationCap, DoorOpen, CalendarRange, Layers, Library, BarChart3, ListChecks,
   LayoutDashboard,
   Settings,
   Building,
@@ -102,6 +102,7 @@ export function AppSidebar() {
         })}
       </SidebarContent>
       <SidebarFooter className="border-t border-slate-200 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:p-3">
+        <Link href="/change-password" className="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 hover:bg-slate-100"><KeyRound className="h-4 w-4" />Change password</Link>
         <button onClick={logout} className="flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 hover:bg-red-50"><LogOut className="h-4 w-4" />Sign out</button>
       </SidebarFooter>
     </Sidebar>

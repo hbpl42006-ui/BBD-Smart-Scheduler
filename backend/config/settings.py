@@ -117,7 +117,7 @@ AUTH_USER_MODEL = 'accounts.User'
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'accounts.authentication.PasswordChangeJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -167,3 +167,8 @@ CSRF_COOKIE_SECURE = os.environ.get('DJANGO_CSRF_COOKIE_SECURE', 'False').lower(
 SECURE_HSTS_SECONDS = int(os.environ.get('DJANGO_HSTS_SECONDS', '0'))
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https') if os.environ.get('DJANGO_TRUST_PROXY_SSL', 'False').lower() == 'true' else None
 LOGGING = {'version':1,'disable_existing_loggers':False,'handlers':{'console':{'class':'logging.StreamHandler'}},'loggers':{'django':{'handlers':['console'],'level':os.environ.get('DJANGO_LOG_LEVEL','INFO')}}}
+
+# Official timetable Google Sheet used by /api/timetable/sync-sheet/.
+GOOGLE_SHEET_ID = os.environ.get('GOOGLE_SHEET_ID', '')
+# Email every faculty member on each publish. Keep off on machines with real addresses used for testing.
+FACULTY_PUBLISH_EMAIL = os.environ.get('FACULTY_PUBLISH_EMAIL', 'False') == 'True'

@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 from academics.models import Section
 from rooms.models import Room
 from scheduling.models import ScheduleEntry, TemporaryScheduleBlock, TemporarySchedulePlan, TimetableVersion
+from scheduling.services import faculty_mail
 from scheduling.services.audit import record
 from scheduling.services.temporary_schedules import cached_base_entries, dates, plan_impact, resolved_objects, slots
 from scheduling.temporary_views import PUBLISHERS, _can_manage
@@ -121,6 +122,8 @@ class TrainingSchedules(APIView):
             'rooms': [{'id': str(r.pk), 'code': r.code, 'capacity': r.capacity}
                       for r in Room.objects.filter(active=True).order_by('code')],
             'plans': [_summary(plan) for plan in _plans()],
+            'email_configured': faculty_mail.configured(),
+            'email_by_default': bool(faculty_mail.automatic()),
         })
 
     def post(self, request):
@@ -173,6 +176,11 @@ class TrainingSchedules(APIView):
         for section, shift, room in parsed:
             if keys.count((room_key(room.code), shift)) > 1:
                 errors.append(f'{section.name}: room {room.code} is given to two batches in the {SHIFTS[shift][2]} shift.')
+        email_faculty, emailing = request.data.get('email_faculty'), 0
+        if email_faculty is None:
+            email_faculty = faculty_mail.automatic()
+        if publish and email_faculty is True and not faculty_mail.configured():
+            return bad('Email is not set up on this server. Untick the email box to publish.')
         try:
             with transaction.atomic():
                 plan = TemporarySchedulePlan.objects.create(base_timetable_version=version, title=title,
@@ -191,10 +199,12 @@ class TrainingSchedules(APIView):
                 plan.save(update_fields=['status', 'published_at', 'published_impact', 'updated_at'])
                 record('TEMPORARY_PLAN_PUBLISHED', request.user, timetable=version.timetable, version=version,
                        entity_type='TemporarySchedulePlan', entity_id=plan.pk, metadata={'plan_id': str(plan.pk)})
+                if email_faculty is True:
+                    emailing = faculty_mail.queue_training(plan, request.user)
         except _DryRun:
             pass
         published = publish and not errors
-        return Response({'published': published, 'errors': errors, 'warnings': warnings,
+        return Response({'published': published, 'emailing': emailing if published else 0, 'errors': errors, 'warnings': warnings,
             'working_days': sum(d.weekday() < 5 for d in dates(start, end)),
             'replaced_periods': impact.get('affected_regular_periods', 0)}, status=201 if published else 200)
 

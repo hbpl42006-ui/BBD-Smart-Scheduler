@@ -12,9 +12,9 @@ type Section = { id: string; name: string; year: number; students: number };
 type Room = { id: string; code: string; capacity: number };
 type Plan = { id: string; title: string; status: string; start_date: string; end_date: string; trainer: string;
   rows: { section: string; shift: string; room: string }[] };
-type Options = { can_publish: boolean; sections: Section[]; rooms: Room[]; plans: Plan[] };
+type Options = { can_publish: boolean; sections: Section[]; rooms: Room[]; plans: Plan[]; email_configured?: boolean; email_by_default?: boolean };
 type Row = { key: number; section: string; shift: string; room: string };
-type Result = { published: boolean; errors: string[]; warnings: string[]; working_days: number; replaced_periods: number };
+type Result = { published: boolean; errors: string[]; warnings: string[]; working_days: number; replaced_periods: number; emailing: number };
 
 const newRow = (key: number, shift = 'MORNING'): Row => ({ key, section: '', shift, room: '' });
 const field = 'h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm';
@@ -35,18 +35,19 @@ export default function TrainingSchedulesPage() {
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [emailFaculty, setEmailFaculty] = useState(false);
 
-  const load = useCallback(() => apiClient.get<Options>('/training-schedules/').then(response => setOptions(response.data)).catch(reason => setError(message(reason))), []);
+  const load = useCallback(() => apiClient.get<Options>('/training-schedules/').then(response => { setOptions(response.data); setEmailFaculty(!!response.data.email_by_default); }).catch(reason => setError(message(reason))), []);
   useEffect(() => { load(); }, [load]);
 
   const changeRow = (key: number, patch: Partial<Row>) => { setResult(undefined); setRows(current => current.map(row => row.key === key ? { ...row, ...patch } : row)); };
   const addRow = () => setRows(current => [...current, newRow(Math.max(0, ...current.map(row => row.key)) + 1, current.at(-1)?.shift)]);
 
   async function submit(action: 'check' | 'publish') {
-    if (action === 'publish' && !window.confirm('Publish this training schedule?')) return;
+    if (action === 'publish' && !window.confirm(emailFaculty ? 'Publish this training schedule and email all faculty?' : 'Publish this training schedule?')) return;
     setBusy(true); setError(''); setResult(undefined);
     try {
-      const { data } = await apiClient.post<Result>('/training-schedules/', { action, title, trainer, start_date: start, end_date: end, rows });
+      const { data } = await apiClient.post<Result>('/training-schedules/', { action, title, trainer, start_date: start, end_date: end, rows, email_faculty: emailFaculty });
       setResult(data);
       if (data.published) { setRows([newRow(1)]); setTitle(''); await load(); }
     } catch (reason) { setError(message(reason)); }
@@ -100,11 +101,12 @@ export default function TrainingSchedulesPage() {
           <Button variant="outline" onClick={addRow}>+ Add section</Button>
           <Button variant="outline" disabled={busy} onClick={() => submit('check')}>{busy ? 'Please wait…' : 'Check clashes'}</Button>
           {options.can_publish && <Button disabled={busy} onClick={() => submit('publish')}>Publish</Button>}
+          {options.can_publish && options.email_configured && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={emailFaculty} onChange={event => setEmailFaculty(event.target.checked)} />Email all faculty on publish</label>}
         </div>
         {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {result && <div className="space-y-2 text-sm" role="status">
           {result.errors.length > 0 ? <div className="rounded-lg bg-red-50 p-3 text-red-700"><b>Fix these before publishing:</b><ul className="ml-4 list-disc">{result.errors.slice(0, 20).map(item => <li key={item}>{item}</li>)}</ul>{result.errors.length > 20 && <p>and {result.errors.length - 20} more.</p>}</div>
-            : <p className="rounded-lg bg-green-50 p-3 text-green-800">{result.published ? 'Published.' : 'No clashes.'} {result.working_days} working days; {result.replaced_periods} regular periods are replaced by training.</p>}
+            : <p className="rounded-lg bg-green-50 p-3 text-green-800">{result.published ? `Published.${result.emailing ? ` Emailing ${result.emailing} faculty.` : ''}` : 'No clashes.'} {result.working_days} working days; {result.replaced_periods} regular periods are replaced by training.</p>}
           {result.warnings.length > 0 && <ul className="rounded-lg bg-amber-50 p-3 text-amber-800">{result.warnings.map(item => <li key={item}>{item}</li>)}</ul>}
         </div>}
       </section>

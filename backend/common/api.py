@@ -1,3 +1,5 @@
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from rest_framework import viewsets, status
@@ -224,6 +226,25 @@ class RoomViewSet(BaseViewSet):
 class RoomAvailabilityViewSet(BaseViewSet): queryset=RoomAvailability.objects.select_related('room','time_slot'); serializer_class=RoomAvailabilitySerializer; filterset_fields=('room','weekday','status')
 class TimeSlotTemplateViewSet(BaseViewSet): queryset=TimeSlotTemplate.objects.select_related('institution'); serializer_class=TimeSlotTemplateSerializer; filterset_fields=('institution',)
 class TimeSlotViewSet(BaseViewSet): queryset=TimeSlot.objects.select_related('template'); serializer_class=TimeSlotSerializer; filterset_fields=('template','is_break')
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def change_password(request):
+    user = request.user
+    current = str(request.data.get('current_password') or '')
+    new = str(request.data.get('new_password') or '')
+    if not user.check_password(current):
+        return Response({'detail': 'Current password is incorrect.'}, status=400)
+    if new == current:
+        return Response({'detail': 'New password must be different from the current one.'}, status=400)
+    try:
+        validate_password(new, user)
+    except DjangoValidationError as error:
+        return Response({'detail': ' '.join(error.messages)}, status=400)
+    user.set_password(new)
+    user.must_change_password = False
+    user.save(update_fields=['password', 'must_change_password', 'updated_at'])
+    return Response(UserSerializer(user).data)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])

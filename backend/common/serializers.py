@@ -19,7 +19,8 @@ class UserSerializer(serializers.ModelSerializer):
     faculty = serializers.SerializerMethodField()
     class Meta:
         model = User
-        fields = ('id','email','first_name','last_name','role','is_active','is_staff','faculty_id','display_name','faculty')
+        fields = ('id','email','first_name','last_name','role','is_active','is_staff','faculty_id','display_name','faculty','must_change_password')
+        read_only_fields = ('must_change_password',)
     def get_display_name(self,obj):
         faculty = getattr(obj, 'faculty_profile', None)
         return (faculty.name if faculty and faculty.name else f'{obj.first_name} {obj.last_name}'.strip() or obj.email or 'User')

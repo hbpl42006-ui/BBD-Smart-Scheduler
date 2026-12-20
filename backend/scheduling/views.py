@@ -358,7 +358,10 @@ class VersionLifecycle(APIView):
                     archived.status='ARCHIVED'; archived.save(update_fields=['status','updated_at'])
                     record('TIMETABLE_ARCHIVED',request.user,timetable=version.timetable,version=archived,entity_type='TimetableVersion',entity_id=archived.pk,metadata={'superseded_by_version_id':str(version.pk),'superseded_by_version_number':version.version_no})
                 version.status='PUBLISHED';version.published_by=request.user;version.published_at=now;version.save(update_fields=['status','published_by','published_at','updated_at']);record('TIMETABLE_PUBLISHED',request.user,timetable=version.timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk)
-                transaction.on_commit(lambda old=previous_published[0] if previous_published else None,new=version,actor=request.user: notify_published_diff(old,new,actor))
+                from scheduling.services import faculty_mail
+                mail_all=faculty_mail.automatic()
+                transaction.on_commit(lambda old=previous_published[0] if previous_published else None,new=version,actor=request.user,personal=not mail_all: notify_published_diff(old,new,actor,email=personal))
+                if mail_all: faculty_mail.queue(version,request.user)
             else:return Response({'detail':'Unsupported lifecycle action.'},400)
         return Response(TimetableVersionSerializer(version).data)
 

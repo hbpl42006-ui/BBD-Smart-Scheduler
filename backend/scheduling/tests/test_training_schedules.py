@@ -69,3 +69,23 @@ def test_faculty_role_cannot_create(temporary_data):
 def test_room_names_of_one_room_share_a_key():
     from scheduling.training_schedules import room_key
     assert room_key('Lab-4') == room_key('Lab4') and room_key('506') == room_key('Lab506') != room_key('Lab5')
+
+
+@pytest.mark.django_db
+def test_training_publish_mails_faculty_with_suspended_classes(temporary_data, mailoutbox, monkeypatch, django_capture_on_commit_callbacks):
+    from scheduling.services import faculty_mail
+    monkeypatch.setattr(faculty_mail, '_start', faculty_mail._deliver)
+    d = temporary_data
+    d['faculty'].email = 'trainer@test.local'
+    d['faculty'].save()
+    d['entry'].start_slot = d['slots'][1]  # 10:00, inside the morning shift
+    d['entry'].save()
+    client = APIClient()
+    client.force_authenticate(d['admin'])
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post('/api/training-schedules/', {'action': 'publish', 'email_faculty': True,
+            'title': 'Soft Skill', 'start_date': '2026-10-05', 'end_date': '2026-10-09',
+            'rows': [_row(d['section'], d['room'])]}, format='json')
+    assert response.data['emailing'] == 1
+    note = mailoutbox[0]
+    assert note.to == ['trainer@test.local'] and 'suspended' in note.body and 'Monday 10:00' in note.body

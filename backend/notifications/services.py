@@ -161,7 +161,7 @@ def publish_diff(old_version,new_version):
         old_fac=set(change.get('old',{}).get('faculty',())); new_fac=set(change.get('new',{}).get('faculty',()))
         for faculty_id in old_fac|new_fac: grouped.setdefault(faculty_id,[]).append(change)
     return changes,grouped
-def notify_published_diff(old_version,new_version,actor=None):
+def notify_published_diff(old_version,new_version,actor=None,email=True):
     changes,grouped=publish_diff(old_version,new_version)
     user_ids=[x for x in grouped if x]
     from accounts.models import User
@@ -176,5 +176,5 @@ def notify_published_diff(old_version,new_version,actor=None):
             title='BBD Smart Scheduler - Your Timetable Has Been Updated'; event='TIMETABLE_UPDATED'; lines=[f'Your official timetable has been updated.', '', f'{len(items)} schedule change(s) were published.']
             for i,item in enumerate(items,1): lines.append(f'{i}. {item.get("new",item.get("old",{})).get("course_code","")} - {item.get("new",item.get("old",{})).get("course_name","")} ({item["type"]})')
             lines.append('');lines.append(f'Please review your latest timetable: {getattr(settings,"FRONTEND_URL","http://localhost:3000")}/my-timetable');message='\n'.join(lines)
-        notify(event_type=event,recipients=[user],title=title,message=message,metadata={'version':new_version.version_no,'previous_version':old_version.version_no if old_version else None,'changes':items},actor=actor)
+        notify(event_type=event,recipients=[user],title=title,message=message,metadata={'version':new_version.version_no,'previous_version':old_version.version_no if old_version else None,'changes':items},actor=actor,email=email)
     return changes

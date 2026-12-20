@@ -44,6 +44,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     management_scope = models.CharField(max_length=10, choices=ManagementScope.choices, blank=True, default='')
     managed_departments = models.ManyToManyField(Department, blank=True, related_name='authorized_managers')
     
+    must_change_password = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     

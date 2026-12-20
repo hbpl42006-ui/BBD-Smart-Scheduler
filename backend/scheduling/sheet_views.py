@@ -1,0 +1,33 @@
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.models import Role
+from scheduling.services.sheet_sync import SheetSyncError, publish, sync, test_email
+
+
+class _SuperAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def run(self, request, action):
+        if not (request.user.is_superuser or request.user.role == Role.SUPER_ADMIN):
+            return Response({'detail': 'Only a Super Admin can sync the timetable.'}, status=403)
+        try:
+            return Response(action())
+        except SheetSyncError as error:
+            return Response({'detail': str(error)}, status=400)
+
+
+class SyncSheet(_SuperAdminView):
+    def post(self, request):
+        return self.run(request, lambda: sync(request.user))
+
+
+class PublishSheetDraft(_SuperAdminView):
+    def post(self, request, version_id):
+        return self.run(request, lambda: publish(version_id, request.user, request.data.get('email_faculty') is True))
+
+
+class TestSheetEmail(_SuperAdminView):
+    def post(self, request, version_id):
+        return self.run(request, lambda: test_email(version_id, request.user))
