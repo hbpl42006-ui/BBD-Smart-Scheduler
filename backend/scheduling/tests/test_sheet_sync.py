@@ -158,3 +158,33 @@ def test_every_faculty_is_mailed_and_publisher_gets_a_report(data, mailoutbox, s
     note, report = mailoutbox
     assert note.to == ['free@test.local'] and 'No class is assigned' in note.body
     assert report.to == [data['admin'].email] and 'Trainer One' in report.body
+
+
+@pytest.mark.django_db
+def test_publish_mails_only_the_chosen_faculty(data, mailoutbox, monkeypatch, django_capture_on_commit_callbacks):
+    from faculty.models import Faculty
+    from scheduling.services import faculty_mail
+    monkeypatch.setattr(faculty_mail, '_start', faculty_mail._deliver)
+    data['faculty'].email = 'trainer@test.local'
+    data['faculty'].save()
+    other = Faculty.objects.create(name='Free Person', employee_code='F-2', department=data['department'], email='free@test.local')
+    data['serve'](workbook({'C7': 'L/TB/XX/T-101'}))
+    url = lambda body: f"{URL}{body['version_id']}/publish/"
+
+    body = data['client'].post(URL).data
+    response = data['client'].post(url(body), {'email_faculty': True, 'faculty_ids': []}, format='json')
+    assert response.status_code == 400 and 'at least one' in response.data['detail']
+    assert mailoutbox == []
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = data['client'].post(url(body), {'email_faculty': True, 'faculty_ids': [str(other.pk)]}, format='json')
+    assert response.status_code == 200 and response.data['emailing'] == 1
+    assert mailoutbox[0].to == ['free@test.local']
+    assert all('trainer@test.local' not in m.to for m in mailoutbox)  # the trainer was not picked
+
+    mailoutbox.clear()
+    body = data['client'].post(URL).data
+    with django_capture_on_commit_callbacks(execute=True):
+        response = data['client'].post(url(body), {'email_faculty': True}, format='json')  # no list = everyone
+    assert response.data['emailing'] == 2
+    assert {m.to[0] for m in mailoutbox} >= {'trainer@test.local', 'free@test.local'}

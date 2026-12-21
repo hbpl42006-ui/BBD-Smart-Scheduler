@@ -306,7 +306,7 @@ def sync(user):
             'can_publish': not problems and not clashes}
 
 
-def publish(version_id, user, email_faculty=False):
+def publish(version_id, user, email_faculty=False, faculty_ids=None):
     """Make a clean sheet-sync draft the live timetable."""
     with transaction.atomic():
         draft = TimetableVersion.objects.select_for_update().select_related('timetable').filter(pk=version_id).first()
@@ -324,6 +324,8 @@ def publish(version_id, user, email_faculty=False):
             raise SheetSyncError('Fix the problems and clashes in the sheet, then sync again.')
         if email_faculty and not faculty_mail.configured():
             raise SheetSyncError('Email is not set up on this server. Publish without email or set EMAIL_HOST.')
+        if email_faculty and faculty_ids is not None and not faculty_ids:
+            raise SheetSyncError('Select at least one faculty to email, or choose All faculty.')
         now = timezone.now()
         live.status = 'ARCHIVED'
         live.save(update_fields=['status', 'updated_at'])
@@ -338,7 +340,7 @@ def publish(version_id, user, email_faculty=False):
                entity_type='TimetableVersion', entity_id=draft.pk)
         emailing = 0
         if email_faculty:
-            emailing = faculty_mail.queue(draft, user)
+            emailing = faculty_mail.queue(draft, user, faculty_ids)
     return {'version_no': draft.version_no, 'emailing': emailing}
 
 

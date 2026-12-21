@@ -41,11 +41,16 @@ def _rows_by_faculty(version):
     return rows
 
 
-def build_messages(version):
-    """Return (one message per active faculty, names of those without an email address)."""
+def build_messages(version, faculty_ids=None):
+    """Return (one message per active faculty, names of those without an email address).
+
+    `faculty_ids` limits it to those faculty; None means everyone."""
     rows = _rows_by_faculty(version)
     messages, missing = [], []
-    for person in Faculty.objects.filter(active=True).order_by('name'):
+    people = Faculty.objects.filter(active=True).order_by('name')
+    if faculty_ids is not None:
+        people = people.filter(pk__in=list(faculty_ids))
+    for person in people:
         if not person.email:
             missing.append(person.name)
             continue
@@ -101,9 +106,9 @@ def automatic():
     return getattr(settings, 'FACULTY_PUBLISH_EMAIL', False) and configured()
 
 
-def queue(version, user):
-    """Email all faculty after the publishing transaction commits; return how many."""
-    messages, missing = build_messages(version)
+def queue(version, user, faculty_ids=None):
+    """Email all (or the chosen) faculty after the publishing transaction commits; return how many."""
+    messages, missing = build_messages(version, faculty_ids)
     transaction.on_commit(lambda: _start(messages, user.email, missing))
     return len(messages)
 
