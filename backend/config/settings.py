@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     'scheduling',
     'approvals',
     'notifications',
+    'broadcasts',
     'reports',
     'audit',
     'common',
@@ -172,3 +173,9 @@ LOGGING = {'version':1,'disable_existing_loggers':False,'handlers':{'console':{'
 GOOGLE_SHEET_ID = os.environ.get('GOOGLE_SHEET_ID', '')
 # Email every faculty member on each publish. Keep off on machines with real addresses used for testing.
 FACULTY_PUBLISH_EMAIL = os.environ.get('FACULTY_PUBLISH_EMAIL', 'False') == 'True'
+
+# Broadcast mail to faculty. BROADCAST_TEST_ADDRESS sends every mail only to that address (use it in development).
+BROADCAST_SUBJECT_PREFIX = os.environ.get('BROADCAST_SUBJECT_PREFIX', '[BBD Scheduler]')
+BROADCAST_MAIL_INTERVAL = float(os.environ.get('BROADCAST_MAIL_INTERVAL', '1'))
+BROADCAST_TEST_ADDRESS = os.environ.get('BROADCAST_TEST_ADDRESS', '').strip()
+

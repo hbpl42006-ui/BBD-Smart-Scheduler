@@ -80,3 +80,4 @@ urlpatterns += [path('api/training-schedules/',TrainingSchedules.as_view()),path
 
 from scheduling.sheet_views import PublishSheetDraft, SyncSheet, TestSheetEmail
 urlpatterns += [path('api/timetable/sync-sheet/',SyncSheet.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/publish/',PublishSheetDraft.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/test-email/',TestSheetEmail.as_view())]
+urlpatterns += [path('', include('broadcasts.urls'))]

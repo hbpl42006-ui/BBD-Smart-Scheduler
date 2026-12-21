@@ -55,6 +55,7 @@ const navItems = [
   { title: 'Room Allocation', url: '/room-allocation', icon: Building, group: 'Scheduling' },
   { title: 'Faculty Arrangements', url: '/faculty-arrangements', icon: CalendarDays, group: 'Operations' },
   { title: 'Workload Policies', url: '/faculty-workload-policies', icon: Settings, group: 'Scheduling' },
+  { title: 'Send Mail to Faculty', url: '/broadcasts', icon: Bell, group: 'Operations' },
   { title: 'Reports', url: '/reports', icon: FileText, group: 'Reporting' },
   { title: 'Notifications', url: '/notifications', icon: Bell, group: 'System' },
   { title: 'Data Reset', url: '/system/data-reset', icon: Settings, group: 'System' },
@@ -70,7 +71,7 @@ export function AppSidebar() {
   const closeMobile = () => { if (isMobile) setOpenMobile(false); };
   const [role, setRole] = React.useState<Role>();
   React.useEffect(() => { me().then(user => setRole(user.role as Role)).catch(() => setRole(undefined)); }, []);
-  const visibleItems = navItems.filter(item => (item.url !== '/my-timetable' && item.url !== '/my-workload' || role === 'FACULTY') && (item.url !== '/faculty-workload' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (item.url !== '/faculty-workload-policies' || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/section-timetables' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (!['/temporary-schedules', '/training-schedules'].includes(item.url) || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/approvals' || canReviewTimetables(role)) && (item.url !== '/academic-reconciliation' || ['SUPER_ADMIN','ACADEMIC_ADMIN'].includes(role ?? '')) && (item.url !== '/system/data-reset' || role === 'SUPER_ADMIN'));
+  const visibleItems = navItems.filter(item => (item.url !== '/my-timetable' && item.url !== '/my-workload' || role === 'FACULTY') && (item.url !== '/faculty-workload' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (item.url !== '/faculty-workload-policies' || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/section-timetables' || ['SUPER_ADMIN', 'HOD_OR_DEAN_APPROVER'].includes(role ?? '')) && (!['/temporary-schedules', '/training-schedules'].includes(item.url) || ['SUPER_ADMIN','ACADEMIC_ADMIN','TIMETABLE_COORDINATOR'].includes(role ?? '')) && (item.url !== '/approvals' || canReviewTimetables(role)) && (item.url !== '/academic-reconciliation' || ['SUPER_ADMIN','ACADEMIC_ADMIN'].includes(role ?? '')) && (item.url !== '/broadcasts' || ['SUPER_ADMIN','ACADEMIC_ADMIN'].includes(role ?? '')) && (item.url !== '/system/data-reset' || role === 'SUPER_ADMIN'));
 
   return (
     <Sidebar className="no-print">
