@@ -3,9 +3,11 @@
 The cell parsing is the parser of the Even Semester 2026-27 server import, moved into the repo.
 It maps (section, L/P, abbreviation) to a course offering and takes faculty from the offering.
 """
+import difflib
 import io
 import json
 import re
+import sqlite3
 import urllib.request
 from collections import Counter, defaultdict
 
@@ -15,6 +17,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from academics.models import CourseOffering, Section, SectionWeeklyOffPolicy
+from faculty.models import Faculty
 from common.models import TimeSlot
 from faculty.models import CourseOfferingFaculty
 from rooms.models import Room
@@ -168,7 +171,7 @@ def clash_report(version, cells=None):
     cells = cells or {}
     used = defaultdict(list)
     query = ScheduleEntry.objects.filter(version=version).select_related(
-        'section', 'room', 'start_slot').prefetch_related('faculty_assignments__faculty')
+        'section', 'room', 'start_slot', 'course_offering__course').prefetch_related('faculty_assignments__faculty')
     for entry in query:
         for order in range(entry.start_slot.order, entry.start_slot.order + entry.block_length):
             when = (entry.weekday, order)
@@ -186,7 +189,9 @@ def clash_report(version, cells=None):
         found.setdefault((kind, name, ids), {
             'type': kind, 'name': name, 'day': DAY_NAMES[weekday],
             'classes': [{'section': e.section.name, 'cell': cells.get(e.pk, ''),
-                         'time': f'{e.start_slot.start_time:%H:%M}'} for e in rows]})
+                         'subject': f'{e.course_offering.course.code} {e.course_offering.course.name}',
+                         'time': f'{e.start_slot.start_time:%H:%M}',
+                         'faculty_source': 'Google Sheet' if cells else 'database'} for e in rows]})
     return list(found.values())
 
 
@@ -221,6 +226,102 @@ def live_version():
     ).order_by('-published_at', '-version_no').first()
 
 
+
+def _name_key(value):
+    return ''.join(c for c in str(value or '').casefold() if c.isalnum())
+
+
+def course_lists(workbook, section_names):
+    """{section: {course code: Faculty Name cell}} read from each tab's course list (column C code, I name)."""
+    found = {}
+    for sheet in workbook.worksheets:
+        section = SECTION_MAP.get(sheet.title.strip())
+        if section not in section_names:
+            continue
+        top = next((r for r in range(10, 20) if str(sheet.cell(r, 3).value or '').strip() == 'Codes'), None)
+        if top is None:
+            continue
+        rows = {}
+        for row in range(top + 1, min(top + 20, sheet.max_row + 1)):
+            code = str(sheet.cell(row, 3).value or '').strip()
+            if code:
+                rows[code] = re.sub(r'\s+', ' ', str(sheet.cell(row, 9).value or '')).strip()
+        found[section] = rows
+    return found
+
+
+class FacultyIndex:
+    """Match a sheet's Faculty Name to the Faculty table by employee code or exact full name, never by initials."""
+
+    def __init__(self):
+        self.by_name, self.by_code, self.all = defaultdict(list), {}, list(Faculty.objects.all())
+        for person in self.all:
+            self.by_name[_name_key(person.name)].append(person)
+            if person.employee_code:
+                self.by_code[str(person.employee_code).strip().casefold()] = person
+
+    def find(self, text):
+        """Return (status, faculty): status is 'none' (cell empty), 'ok', 'unknown' or 'ambiguous'."""
+        text = (text or '').strip()
+        if not text:
+            return 'none', None
+        if text.casefold() in self.by_code:
+            return 'ok', self.by_code[text.casefold()]
+        matches = self.by_name.get(_name_key(text), [])
+        if len(matches) == 1:
+            return 'ok', matches[0]
+        return ('ambiguous' if matches else 'unknown'), None
+
+    def suggest(self, text):
+        close = difflib.get_close_matches(_name_key(text), [k for k in self.by_name if k], n=1, cutoff=0.75)
+        return self.by_name[close[0]][0].name if close else ''
+
+
+def backup_database(label):
+    """Copy the SQLite database file before a data change; returns the path of the copy."""
+    config = settings.DATABASES['default']
+    if not str(config['ENGINE']).endswith('sqlite3'):
+        raise SheetSyncError('An automatic database backup is only available for SQLite. Take a backup first, then retry.')
+    folder = settings.BASE_DIR / 'backups'
+    folder.mkdir(exist_ok=True)
+    target = folder / f"db_before_{label}_{timezone.now():%Y%m%d_%H%M%S}.sqlite3"
+    source, copy = sqlite3.connect(str(config['NAME'])), sqlite3.connect(str(target))
+    try:
+        source.backup(copy)
+    finally:
+        copy.close()
+        source.close()
+    return str(target)
+
+
+
+def offering_mismatches(lists, sections, offerings, links_by_offering, people):
+    """Where a Course Offering's stored faculty differs from the sheet's course list.
+
+    Returns (rows to show, rows the "update from sheet" step may apply). A sheet name that is not in
+    the Faculty table is shown but never applied: nobody is guessed."""
+    names = {person.pk: person.name for person in people.all}
+    shown, to_apply = [], []
+    for section_name, codes in sorted(lists.items()):
+        section = sections[section_name]
+        for code, text in sorted(codes.items()):
+            offering = offerings.get((section.pk, code))
+            if not offering:
+                continue
+            status, person = people.find(text)
+            stored = {link.faculty_id for link in links_by_offering.get(offering.pk, [])}
+            wanted = {person.pk} if status == 'ok' else set()
+            if status == 'ambiguous' or stored == wanted:
+                continue
+            can_apply = status in ('ok', 'none')
+            shown.append({'section': section_name, 'subject': f'{code} {offering.course.name}',
+                          'database': sorted(names[pk] for pk in stored), 'sheet': text or '(blank)',
+                          'can_apply': can_apply})
+            if can_apply:
+                to_apply.append({'offering': str(offering.pk), 'faculty': [str(pk) for pk in wanted]})
+    return shown, to_apply
+
+
 def sync(user):
     live = live_version()
     if not live:
@@ -243,6 +344,10 @@ def sync(user):
     for link in CourseOfferingFaculty.objects.filter(course_offering__semester=semester):
         faculty[link.course_offering_id].append(link)
     rooms = {r.code: r for r in Room.objects.all()}
+    lists = course_lists(workbook, set(sections))
+    people = FacultyIndex()
+    roles = {(link.course_offering_id, link.faculty_id): link.role for links in faculty.values() for link in links}
+    unmatched = {}
     slots = {t.order: t for t in TimeSlot.objects.filter(
         template_id=live.entries.values_list('start_slot__template_id', flat=True).first())}
     problems = [{'sheet': '', 'cell': '', 'value': '', 'message': f'No sheet found for section {name}.'}
@@ -286,11 +391,19 @@ def sync(user):
                 start_slot=slot, block_length=item['block_length'], room=room,
                 entry_type=item['entry_type'], delivery_mode=item['delivery_mode'])
             cells[entry.pk] = f"{item['sheet']}!{item['cell']}"
-            ScheduleEntryFaculty.objects.bulk_create([ScheduleEntryFaculty(
-                schedule_entry=entry, faculty_id=link.faculty_id, role=link.role) for link in faculty[offering.pk]])
+            name = lists.get(item['section'], {}).get(offering.course.code, '')
+            status, person = people.find(name)
+            if status == 'ok':
+                ScheduleEntryFaculty.objects.create(schedule_entry=entry, faculty=person,
+                                                    role=roles.get((offering.pk, person.pk), 'PRIMARY'))
+            elif status == 'ambiguous':
+                problem(item, f'Faculty "{name}" matches more than one person in the Faculty table.')
+            elif status == 'unknown':
+                unmatched.setdefault(name, []).append(f"{item['sheet']}!{item['cell']}")
         clashes = clash_report(draft, cells)
+        mismatches, to_apply = offering_mismatches(lists, sections, offerings, faculty, people)
         draft.notes = json.dumps({'source': SOURCE, 'base': str(live.pk), 'problems': len(problems),
-                                  'weekly_off': weekly_off})
+                                  'weekly_off': weekly_off, 'offering_faculty': to_apply})
         draft.save(update_fields=['notes', 'updated_at'])
         record('TIMETABLE_SHEET_SYNCED', user, timetable=draft.timetable, version=draft,
                entity_type='TimetableVersion', entity_id=draft.pk,
@@ -301,6 +414,9 @@ def sync(user):
     return {'version_id': str(draft.pk), 'version_no': draft.version_no, 'live_version_no': live.version_no,
             'entries': len(cells), 'library_periods': len(reserved), 'problems': problems, 'clashes': clashes,
             'diff': diff_versions(live, draft), 'running_temporary_plans': ending_plans,
+            'mismatches': mismatches,
+            'unmatched_faculty': [{'name': name, 'classes': len(cells_), 'cells': cells_[:3], 'suggestion': people.suggest(name)}
+                                  for name, cells_ in sorted(unmatched.items())],
             'faculty_to_email': len(faculty_mail.build_messages(draft)[0]), 'email_configured': faculty_mail.configured(),
             'email_by_default': bool(faculty_mail.automatic()),
             'can_publish': not problems and not clashes}
@@ -354,3 +470,56 @@ def test_email(version_id, user):
     except OSError as error:
         raise SheetSyncError(f'The email could not be sent: {error}') from error
     return {'sent_to': user.email}
+
+
+def _draft_for_offering_update(version_id):
+    draft = TimetableVersion.objects.filter(pk=version_id).first()
+    try:
+        info = json.loads(draft.notes)
+        assert info['source'] == SOURCE and draft.status == 'DRAFT'
+    except (AttributeError, ValueError, KeyError, TypeError, AssertionError):
+        raise SheetSyncError('Only a Google Sheet draft can update the Course Offerings.') from None
+    return info.get('offering_faculty', [])
+
+
+def offering_faculty_changes(version_id):
+    """What "update Course Offering faculty from the sheet" would change right now."""
+    wanted = {item['offering']: set(item['faculty']) for item in _draft_for_offering_update(version_id)}
+    offerings = CourseOffering.objects.filter(pk__in=list(wanted)).select_related('course', 'section').prefetch_related(
+        'faculties__faculty')
+    changes = []
+    for offering in offerings:
+        have = {str(link.faculty_id): link.faculty.name for link in offering.faculties.all()}
+        if set(have) == wanted[str(offering.pk)]:
+            continue
+        target = {str(p.pk): p.name for p in Faculty.objects.filter(pk__in=wanted[str(offering.pk)])}
+        changes.append({'section': offering.section.name, 'subject': f'{offering.course.code} {offering.course.name}',
+                        'from': sorted(have.values()), 'to': sorted(target.values())})
+    return sorted(changes, key=lambda c: (c['section'], c['subject']))
+
+
+def apply_offering_faculty(version_id, user, confirmed=False):
+    """Preview, or (when confirmed) back up the database and copy the sheet's faculty into the Course Offerings."""
+    changes = offering_faculty_changes(version_id)
+    if not confirmed:
+        return {'applied': False, 'changes': changes}
+    if not changes:
+        return {'applied': True, 'changes': [], 'backup': '', 'updated': 0}
+    backup = backup_database('offering_faculty_from_sheet')
+    wanted = {item['offering']: item['faculty'] for item in _draft_for_offering_update(version_id)}
+    updated = 0
+    with transaction.atomic():
+        for offering in CourseOffering.objects.filter(pk__in=list(wanted)):
+            target = set(wanted[str(offering.pk)])
+            have = {str(link.faculty_id): link for link in CourseOfferingFaculty.objects.filter(course_offering=offering)}
+            if set(have) == target:
+                continue
+            for pk, link in have.items():
+                if pk not in target:
+                    link.delete()
+            for pk in target - set(have):
+                CourseOfferingFaculty.objects.create(course_offering=offering, faculty_id=pk, role='PRIMARY', priority=1)
+            updated += 1
+        record('COURSE_OFFERING_FACULTY_UPDATED_FROM_SHEET', user, entity_type='TimetableVersion', entity_id=version_id,
+               metadata={'offerings': updated, 'backup': backup})
+    return {'applied': True, 'changes': changes, 'backup': backup, 'updated': updated}

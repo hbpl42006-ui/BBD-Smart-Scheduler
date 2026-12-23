@@ -15,17 +15,24 @@ from scheduling.tests.test_temporary_schedules import temporary_data  # noqa: F4
 URL = '/api/timetable/sync-sheet/'
 
 
-def workbook(cells, tab='CS-1A'):
-    book = openpyxl.Workbook()
-    sheet = book.active
-    sheet.title = tab
+def add_tab(book, tab, cells, courses):
+    """One class tab: day rows, the grid cells, and the course list (code, meta data, faculty name)."""
+    sheet = book.create_sheet(tab)
     for row, day in enumerate(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], 7):
         sheet.cell(row, 2, day)
     sheet['C13'] = 'Codes'
-    sheet['C14'], sheet['G14'] = 'TMP101', 'L/TB/TO'
-    sheet['C15'], sheet['G15'] = 'TMP102', 'P/TB/TO'
+    for row, (code, meta, name) in enumerate(courses, 14):
+        sheet.cell(row, 3, code)
+        sheet.cell(row, 7, meta)
+        sheet.cell(row, 9, name)
     for address, value in cells.items():
         sheet[address] = value
+
+
+def workbook(cells, tab='CS-1A', faculty='Trainer One'):
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    add_tab(book, tab, cells, [('TMP101', 'L/TB/TO', faculty), ('TMP102', 'P/TB/TO', faculty)])
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
@@ -59,7 +66,7 @@ def test_sync_makes_a_draft_reports_diff_and_publish_is_separate(data):
     draft = TimetableVersion.objects.get(pk=body['version_id'])
     live = TimetableVersion.objects.get(pk=data['version'].pk)
     assert draft.status == 'DRAFT' and live.status == 'PUBLISHED' and live.entries.count() == 1
-    # faculty comes from the offering, not from the initials in the cell
+    # faculty comes from the sheet's Faculty Name, not from the initials in the cell
     assert ScheduleEntry.objects.get(version=draft).faculty_assignments.get().faculty == data['faculty']
     assert TimetableSourceReservation.objects.get(version=draft).source_cell == 'D8'
     assert data['client'].post(f"{URL}{draft.pk}/publish/").status_code == 200
@@ -188,3 +195,80 @@ def test_publish_mails_only_the_chosen_faculty(data, mailoutbox, monkeypatch, dj
         response = data['client'].post(url(body), {'email_faculty': True}, format='json')  # no list = everyone
     assert response.data['emailing'] == 2
     assert {m.to[0] for m in mailoutbox} >= {'trainer@test.local', 'free@test.local'}
+
+
+def two_sections(data, stale_name='Trainer One', sheet_name='Other Person'):
+    """CS-1A and CS-1B both have a class Monday 09:00. In the sheet Trainer One teaches CS-1A only.
+
+    The stored Course Offering of CS-1B is stale: it still names Trainer One."""
+    from academics.models import Course, Section
+    from faculty.models import Faculty
+    section = Section.objects.create(program=data['program'], semester=data['semester'], year=1, name='CS-1B')
+    course = Course.objects.create(code='TMP201', name='Second course', short_code='TB2', credit=3)
+    offering = CourseOffering.objects.create(semester=data['semester'], section=section, course=course, weekly_periods=2,
+                                             default_class_type='LECTURE', required_block_size=1)
+    stale = Faculty.objects.get(name=stale_name)
+    CourseOfferingFaculty.objects.create(course_offering=offering, faculty=stale)
+    Room.objects.create(code='T-102', building='Main', floor='1', capacity=50, room_type='CLASSROOM')
+    if sheet_name == 'Other Person':
+        Faculty.objects.create(name='Other Person', employee_code='T-2', department=data['department'])
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    add_tab(book, 'CS-1A', {'C7': 'L/TB/XX/T-101'}, [('TMP101', 'L/TB/TO', 'Trainer One')])
+    add_tab(book, 'CS-1B', {'C7': 'L/TB2/XX/T-102'}, [('TMP201', 'L/TB2/XX', sheet_name)])
+    out = io.BytesIO()
+    book.save(out)
+    data['serve'](out.getvalue())
+    return offering
+
+
+@pytest.mark.django_db
+def test_stale_course_offering_is_reported_and_makes_no_fake_faculty_clash(data):
+    offering = two_sections(data)
+    body = data['client'].post(URL).data
+    assert body['clashes'] == [], 'faculty must come from the sheet, not the stale offering'
+    assert body['problems'] == [] and body['can_publish']
+    assert body['mismatches'] == [{'section': 'CS-1B', 'subject': 'TMP201 Second course', 'database': ['Trainer One'],
+                                   'sheet': 'Other Person', 'can_apply': True}]
+    draft = TimetableVersion.objects.get(pk=body['version_id'])
+    assert ScheduleEntry.objects.get(version=draft, section__name='CS-1B').faculty_assignments.get().faculty.name == 'Other Person'
+
+
+@pytest.mark.django_db
+def test_a_real_clash_in_the_sheet_still_shows_with_subject_and_source(data):
+    two_sections(data, sheet_name='Trainer One')  # the sheet itself puts Trainer One in both sections
+    body = data['client'].post(URL).data
+    assert len(body['clashes']) == 1 and body['clashes'][0]['name'] == 'Trainer One'
+    classes = body['clashes'][0]['classes']
+    assert {c['subject'] for c in classes} == {'TMP101 Base class', 'TMP201 Second course'}
+    assert {c['faculty_source'] for c in classes} == {'Google Sheet'} and all(c['cell'] for c in classes)
+    assert not body['can_publish']
+
+
+@pytest.mark.django_db
+def test_unknown_faculty_name_is_never_guessed(data):
+    two_sections(data, sheet_name='Dr. Nobody Known')
+    body = data['client'].post(URL).data
+    assert body['clashes'] == []
+    assert body['unmatched_faculty'] == [{'name': 'Dr. Nobody Known', 'classes': 1, 'cells': ['CS-1B!C7'], 'suggestion': ''}]
+    assert ScheduleEntry.objects.get(version_id=body['version_id'], section__name='CS-1B').faculty_assignments.count() == 0
+    assert body['mismatches'][0]['can_apply'] is False
+
+
+@pytest.mark.django_db
+def test_update_offering_faculty_previews_then_backs_up_and_applies_only_when_confirmed(data, monkeypatch):
+    offering = two_sections(data)
+    taken = []
+    monkeypatch.setattr(sheet_sync, 'backup_database', lambda label: taken.append(label) or '/backups/copy.sqlite3')
+    body = data['client'].post(URL).data
+    url = f"{URL}{body['version_id']}/apply-offering-faculty/"
+    preview = data['client'].post(url, {}, format='json').data
+    assert preview['applied'] is False and preview['changes'] == [
+        {'section': 'CS-1B', 'subject': 'TMP201 Second course', 'from': ['Trainer One'], 'to': ['Other Person']}]
+    assert taken == [] and offering.faculties.get().faculty.name == 'Trainer One'
+    done = data['client'].post(url, {'confirmed': True}, format='json').data
+    assert done['applied'] and done['updated'] == 1 and done['backup'] == '/backups/copy.sqlite3' and taken
+    assert [link.faculty.name for link in offering.faculties.all()] == ['Other Person']
+    assert data['client'].post(f"{URL}{body['version_id']}/apply-offering-faculty/", {}, format='json').data['changes'] == []
+    # the live timetable was not touched
+    assert TimetableVersion.objects.get(pk=data['version'].pk).status == 'PUBLISHED'

@@ -78,6 +78,6 @@ urlpatterns += [path('api/faculty-arrangements/',ArrangementView.as_view()),path
 
 urlpatterns += [path('api/training-schedules/',TrainingSchedules.as_view()),path('api/training-schedules/<uuid:plan_id>/pdf/',TrainingSchedulePdf.as_view()),path('api/training-schedules/<uuid:plan_id>/timetables-pdf/',TrainingSectionTimetablesPdf.as_view())]
 
-from scheduling.sheet_views import PublishSheetDraft, SyncSheet, TestSheetEmail
-urlpatterns += [path('api/timetable/sync-sheet/',SyncSheet.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/publish/',PublishSheetDraft.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/test-email/',TestSheetEmail.as_view())]
+from scheduling.sheet_views import ApplyOfferingFaculty, PublishSheetDraft, SyncSheet, TestSheetEmail
+urlpatterns += [path('api/timetable/sync-sheet/',SyncSheet.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/publish/',PublishSheetDraft.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/test-email/',TestSheetEmail.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/apply-offering-faculty/',ApplyOfferingFaculty.as_view())]
 urlpatterns += [path('', include('broadcasts.urls'))]

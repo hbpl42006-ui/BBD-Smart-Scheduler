@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import Role
-from scheduling.services.sheet_sync import SheetSyncError, publish, sync, test_email
+from scheduling.services.sheet_sync import SheetSyncError, apply_offering_faculty, publish, sync, test_email
 
 
 class _SuperAdminView(APIView):
@@ -33,3 +33,10 @@ class PublishSheetDraft(_SuperAdminView):
 class TestSheetEmail(_SuperAdminView):
     def post(self, request, version_id):
         return self.run(request, lambda: test_email(version_id, request.user))
+
+
+class ApplyOfferingFaculty(_SuperAdminView):
+    """Without confirmed=true this only previews the change; with it, a database backup is taken first."""
+
+    def post(self, request, version_id):
+        return self.run(request, lambda: apply_offering_faculty(version_id, request.user, request.data.get('confirmed') is True))

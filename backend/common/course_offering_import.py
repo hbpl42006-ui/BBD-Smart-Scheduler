@@ -95,6 +95,18 @@ def _boolean(value):
     raise ValueError('Active must be Yes, No, True, False, 1, or 0.')
 
 
+def _section_by_known_alias(section_name, semester, session):
+    """Other spellings of a section: the Google Sheet's tab names (CSE(AI)-3A is CSAI 3A) and
+    lateral-entry sections, which the database names with "(LE)"."""
+    from scheduling.services.sheet_sync import SECTION_MAP
+    key = _faculty_key(section_name)
+    target = next((name for tab, name in SECTION_MAP.items() if _faculty_key(tab) == key), None)
+    candidates = Section.objects.filter(semester=semester, program__department__institution=session.institution).select_related('program')
+    wanted = {_faculty_key(target)} if target else set()
+    return [section for section in candidates
+            if _faculty_key(section.name) in wanted or _faculty_key(section.name.replace('(LE)', '')) == key]
+
+
 def _resolve(row, rooms_by_key=None):
     session_name = _text(row.get('session'))
     session_qs = AcademicSession.objects.filter(name__iexact=session_name)
@@ -121,6 +133,8 @@ def _resolve(row, rooms_by_key=None):
         sections = [section for section in Section.objects.filter(semester=semester, program__department__institution=session.institution).select_related('program') if _faculty_key(section.name) == section_key]
     else:
         sections = list(sections.select_related('program'))
+    if len(sections) == 0:
+        sections = _section_by_known_alias(section_name, semester, session)
     if len(sections) == 0:
         raise ValueError(f'Section "{section_name}" not found.')
     if len(sections) > 1:
@@ -228,7 +242,8 @@ def parse(rows):
 
 
 @transaction.atomic
-def commit(prepared):
+def commit(prepared, replace=False):
+    """Upsert the prepared offerings. With replace=True an offering's faculty becomes exactly the file's list."""
     counts = {'offerings_created': 0, 'offerings_updated': 0, 'faculty_assignments_created': 0, 'faculty_assignments_updated': 0, 'skipped': 0, 'failed': 0, 'warnings': 0, 'errors': []}
     for identity, session, semester, course, section, _primary_faculty, room, values, group in prepared:
         offering = CourseOffering.objects.filter(semester=semester, section=section, course=course, default_class_type=values['default_class_type']).first()
@@ -244,11 +259,36 @@ def commit(prepared):
         counts['offerings_updated'] += 1
         if created:
             offering.preferred_room = room; offering.save(update_fields=['preferred_room'])
+        if replace:
+            counts['faculty_assignments_removed'] = counts.get('faculty_assignments_removed', 0) + CourseOfferingFaculty.objects.filter(course_offering=offering).exclude(faculty_id__in=list(group['faculties'])).delete()[0]
         for faculty, role, priority in group['faculties'].values():
             mapping, mapping_created = CourseOfferingFaculty.objects.get_or_create(course_offering=offering, faculty=faculty, defaults={'role': role, 'priority': priority})
             if mapping_created: counts['faculty_assignments_created'] += 1
             else:
                 mapping.role = role; mapping.priority = priority; mapping.save(update_fields=['role', 'priority', 'updated_at']); counts['faculty_assignments_updated'] += 1
+    return counts
+
+
+@transaction.atomic
+def replace_semester(prepared):
+    """Make the stored offerings of the file's session and semester match the file exactly.
+
+    Offerings that are not in the file are deleted, unless a timetable or report still uses them
+    (they are then kept and listed). Faculty lists are replaced, not appended to."""
+    from django.db.models import ProtectedError
+    counts = commit(prepared, replace=True)
+    wanted = {identity for identity, *_rest in prepared}
+    semesters = {item[2].pk for item in prepared}
+    counts.update({'offerings_deleted': 0, 'offerings_kept_in_use': []})
+    for offering in CourseOffering.objects.filter(semester_id__in=semesters).select_related('section', 'course'):
+        if (offering.semester_id, offering.section_id, offering.course_id, offering.default_class_type) in wanted:
+            continue
+        try:
+            with transaction.atomic():
+                offering.delete()
+            counts['offerings_deleted'] += 1
+        except ProtectedError:
+            counts['offerings_kept_in_use'].append(f'{offering.section.name} {offering.course.code}')
     return counts
 
 

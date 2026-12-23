@@ -7,10 +7,13 @@ import { Button } from '@/components/ui/button';
 import { apiClient } from '@/lib/api/client';
 
 type Problem = { sheet: string; cell: string; value: string; message: string };
-type Clash = { type: string; name: string; day: string; classes: { section: string; cell: string; time: string }[] };
+type Clash = { type: string; name: string; day: string; classes: { section: string; cell: string; time: string; subject: string; faculty_source: string }[] };
+type Mismatch = { section: string; subject: string; database: string[]; sheet: string; can_apply: boolean };
+type Unmatched = { name: string; classes: number; cells: string[]; suggestion: string };
+type Change = { section: string; subject: string; from: string[]; to: string[] };
 type Report = {
   version_id: string; version_no: number; live_version_no: number; entries: number; library_periods: number;
-  problems: Problem[]; clashes: Clash[]; can_publish: boolean; running_temporary_plans: number;
+  problems: Problem[]; clashes: Clash[]; can_publish: boolean; mismatches: Mismatch[]; unmatched_faculty: Unmatched[]; running_temporary_plans: number;
   faculty_to_email: number; email_configured: boolean; email_by_default: boolean;
   diff: { unchanged: number; room_changed: number; removed: number; added: number; sections_changed: string[] };
 };
@@ -25,6 +28,7 @@ export function SyncFromSheet() {
   const [done, setDone] = useState('');
   const [busy, setBusy] = useState('');
   const [emailFaculty, setEmailFaculty] = useState(false);
+  const [changes, setChanges] = useState<Change[]>();
   const [everyone, setEveryone] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
   const [search, setSearch] = useState('');
@@ -34,7 +38,7 @@ export function SyncFromSheet() {
   const toggle = (id: string) => setChosen(list => list.includes(id) ? list.filter(item => item !== id) : [...list, id]);
 
   async function sync() {
-    setBusy('sync'); setError(''); setDone(''); setReport(undefined); setEmailFaculty(false); setEveryone(true); setChosen([]);
+    setBusy('sync'); setError(''); setDone(''); setReport(undefined); setChanges(undefined); setEmailFaculty(false); setEveryone(true); setChosen([]);
     broadcastOptions().then(options => setPeople(options.faculty)).catch(() => undefined);
     try {
       const { data } = await apiClient.post<Report>('/timetable/sync-sheet/');
@@ -52,6 +56,19 @@ export function SyncFromSheet() {
       const { data } = await apiClient.post<{ emailing: number }>(`/timetable/sync-sheet/${report.version_id}/publish/`, { email_faculty: emailFaculty, ...(emailFaculty && !everyone ? { faculty_ids: chosen } : {}) });
       setDone(`Version ${report.version_no} is now live.${data.emailing ? ` Sending ${data.emailing} emails; this takes a few minutes.` : ''}`);
       setReport(undefined);
+    } catch (reason) { setError(message(reason)); }
+    setBusy('');
+  }
+
+  async function updateOfferings(confirmed: boolean) {
+    if (!report) return;
+    setBusy('offerings'); setError(''); setDone('');
+    try {
+      const { data } = await apiClient.post<{ applied: boolean; changes: Change[]; updated?: number; backup?: string }>(`/timetable/sync-sheet/${report.version_id}/apply-offering-faculty/`, { confirmed });
+      if (data.applied) {
+        setChanges(undefined);
+        setDone(`Course Offerings updated: ${data.updated ?? 0}. Database backup: ${data.backup || 'not needed'}. Sync again to see the new report.`);
+      } else setChanges(data.changes);
     } catch (reason) { setError(message(reason)); }
     setBusy('');
   }
@@ -84,7 +101,23 @@ export function SyncFromSheet() {
       </div>}
       {report.clashes.length > 0 && <div className="max-h-64 overflow-auto rounded-lg bg-amber-50 p-3 text-amber-900">
         <b>{report.clashes.length} clashes</b>
-        <ul className="ml-4 list-disc">{report.clashes.map((clash, index) => <li key={index}>{clash.type} {clash.name}, {clash.day}: {clash.classes.map(item => `${item.section} ${item.time} (${item.cell})`).join(' and ')}</li>)}</ul>
+        <ul className="ml-4 list-disc">{report.clashes.map((clash, index) => <li key={index}>{clash.type} {clash.name}, {clash.day}: {clash.classes.map(item => `${item.section} ${item.subject} ${item.time} (${item.cell}, faculty from ${item.faculty_source})`).join(' and ')}</li>)}</ul>
+      </div>}
+      {report.unmatched_faculty.length > 0 && <div className="max-h-48 overflow-auto rounded-lg bg-amber-50 p-3 text-amber-900">
+        <b>{report.unmatched_faculty.length} faculty names in the sheet are not in the Faculty table</b> (those classes have no faculty in the draft; nobody is guessed)
+        <ul className="ml-4 list-disc">{report.unmatched_faculty.map(item => <li key={item.name}>{item.name}: {item.classes} classes ({item.cells.join(', ')}){item.suggestion && <> – maybe <b>{item.suggestion}</b>? Fix the spelling in the sheet or the Faculty table.</>}</li>)}</ul>
+      </div>}
+      {report.mismatches.length > 0 && <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-900">
+        <b>Course Offering mismatch: {report.mismatches.length}</b> (the draft uses the sheet&apos;s faculty; the stored Course Offering says something else)
+        <div className="max-h-64 overflow-auto"><table className="w-full text-left text-xs"><thead><tr><th className="p-1">Section</th><th className="p-1">Subject</th><th className="p-1">Database faculty</th><th className="p-1">Sheet faculty</th></tr></thead>
+          <tbody>{report.mismatches.map((item, index) => <tr key={index} className="border-t border-amber-200"><td className="p-1">{item.section}</td><td className="p-1">{item.subject}</td><td className="p-1">{item.database.join(', ') || '(none)'}</td><td className="p-1">{item.sheet}{!item.can_apply && ' (not in Faculty table)'}</td></tr>)}</tbody></table></div>
+        {!changes && <Button variant="outline" disabled={!!busy} onClick={() => updateOfferings(false)}>{busy === 'offerings' ? 'Checking…' : 'Update Course Offering faculty from the sheet'}</Button>}
+        {changes && <div className="space-y-2 rounded-lg border border-amber-300 bg-white p-3">
+          {changes.length === 0 ? <p>Nothing to change.</p> : <>
+            <p><b>{changes.length} Course Offerings will change.</b> A database backup is taken first. The live timetable is not touched.</p>
+            <ul className="max-h-48 list-disc overflow-auto pl-5 text-xs">{changes.map((item, index) => <li key={index}>{item.section} {item.subject}: {item.from.join(', ') || '(none)'} → {item.to.join(', ') || '(none)'}</li>)}</ul>
+            <div className="flex gap-2"><Button disabled={!!busy} onClick={() => updateOfferings(true)}>{busy === 'offerings' ? 'Updating…' : 'Confirm and update'}</Button><Button variant="outline" disabled={!!busy} onClick={() => setChanges(undefined)}>Cancel</Button></div></>}
+        </div>}
       </div>}
       {report.running_temporary_plans > 0 && <p className="rounded-lg bg-amber-50 p-3 text-amber-900">{report.running_temporary_plans} published training or temporary schedules belong to the live version and will not apply to the new one.</p>}
       {report.email_configured ? <div className="flex flex-wrap items-center gap-3">
