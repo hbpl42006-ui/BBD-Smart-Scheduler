@@ -195,6 +195,8 @@ class CourseOffering(models.Model):
     allow_remainder_period = models.BooleanField(default=False)
     room_type_requirement = models.CharField(max_length=50, blank=True)
     preferred_room = models.ForeignKey('rooms.Room', on_delete=models.SET_NULL, null=True, blank=True)
+    # An industry trainer (IBM, HCL) who is not a Faculty record: no employee code, email or workload.
+    external_trainer = models.CharField(max_length=120, blank=True, default='')
     active = models.BooleanField(default=True)
     
     created_at = models.DateTimeField(auto_now_add=True)

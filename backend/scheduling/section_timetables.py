@@ -212,7 +212,7 @@ def _draw_pdf(payload):
             block_height = sum(row_positions[slot['id']][1] for slot in covered if slot['id'] in row_positions)
             x = x0 + widths[0] + weekday * day_width
             rect(x + 1, bottom + 1, day_width - 2, block_height - 2, fill=(0.97, 0.98, 0.99), stroke=(0.62, 0.66, 0.71))
-            faculty_names = ', '.join(item.get('name', '') for item in entry.get('faculty_assignments', []))
+            faculty_names = ', '.join([item.get('name', '') for item in entry.get('faculty_assignments', [])] + ([entry['external_trainer_name']] if entry.get('external_trainer_name') else []))
             room = 'ONLINE' if entry.get('delivery_mode') == 'ONLINE' else f"OFFLINE - Room {entry.get('room_code') or 'pending'}"
             lines = [entry.get('course', {}).get('code', ''), entry.get('course', {}).get('name', ''),
                      f"{entry.get('entry_type', '')}{' | OFFICIAL FIXED' if entry.get('locked') else ''}",
@@ -375,6 +375,8 @@ def _draw_official_pdf(payload):
         for assignment in entry.get('faculty_assignments', []):
             if assignment.get('name') and assignment['name'] not in grouped[key]['faculty']:
                 grouped[key]['faculty'].append(assignment['name'])
+        if entry.get('external_trainer_name') and entry['external_trainer_name'] not in grouped[key]['faculty']:
+            grouped[key]['faculty'].append(entry['external_trainer_name'])
 
     course_top = coord_y - 5
     header_h, course_h = 15, max(5, min(17, (course_top - 57) / max(1, len(grouped))))
@@ -434,7 +436,8 @@ def _compact_metadata(entry, include_room=False):
     course = entry.get('course') or {}
     activity = entry.get('entry_type', '')
     prefix = 'L' if activity == 'LECTURE' else 'P' if activity in ('PRACTICAL', 'LAB') else activity
-    initials = '+'.join(dict.fromkeys(item.get('initials', '') for item in entry.get('faculty_assignments', []) if item.get('initials')))
+    initials = '+'.join(dict.fromkeys([item.get('initials', '') for item in entry.get('faculty_assignments', []) if item.get('initials')]
+                                      + ([entry['external_trainer_name'].split()[0]] if entry.get('external_trainer_name') else [])))
     parts = [prefix, course.get('short_code') or course.get('code'), initials]
     if include_room and entry.get('delivery_mode') != 'ONLINE' and entry.get('room_code'):
         parts.append(entry['room_code'])

@@ -57,7 +57,7 @@ class VersionList(APIView):
             version=TimetableVersion.objects.create(timetable=timetable,version_no=next_version_no,created_by=request.user,previous_version=source)
             if source:
                 for entry in source.entries.all():
-                    clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note); clone.faculty_assignments.set(entry.faculty_assignments.all())
+                    clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note,external_trainer=entry.external_trainer); clone.faculty_assignments.set(entry.faculty_assignments.all())
                 clone_source_reservations(source,version)
             record('VERSION_CLONED' if source else 'VERSION_CREATED',request.user,timetable=timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk,metadata={'source_version':str(source.pk)} if source else {'initial_draft':True})
         return Response(TimetableVersionSerializer(version).data,status=201)
@@ -387,7 +387,7 @@ class CreateDraft(APIView):
             latest=TimetableVersion.objects.select_for_update().filter(timetable=source.timetable).order_by('-version_no').first()
             version=TimetableVersion.objects.create(timetable=source.timetable,version_no=(latest.version_no+1 if latest else 1),created_by=request.user,previous_version=source,notes=f'Created from version {source.version_no}')
             for entry in source.entries.all():
-                clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note)
+                clone=ScheduleEntry.objects.create(version=version,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note,external_trainer=entry.external_trainer)
                 ScheduleEntryFaculty.objects.bulk_create([ScheduleEntryFaculty(schedule_entry=clone,faculty=a.faculty,role=a.role) for a in entry.faculty_assignments.all()])
             clone_source_reservations(source,version)
             record('TIMETABLE_DRAFT_CREATED',request.user,timetable=source.timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk,metadata={'source_version_id':str(source.pk),'new_version_id':str(version.pk),'source_version_number':source.version_no,'new_version_number':version.version_no})

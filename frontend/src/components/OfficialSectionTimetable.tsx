@@ -13,6 +13,7 @@ type OfficialEntry = {
   locked?: boolean;
   course?: { code?: string; name?: string; short_code?: string; credit?: number | string | null };
   faculty_assignments?: ReferenceFaculty[];
+  external_trainer_name?: string;
 };
 type OfficialSlot = { id: string; label: string; order: number; is_break: boolean; start_time: string; end_time: string };
 type OfficialSection = {
@@ -43,7 +44,7 @@ const timeLabel = (slot: OfficialSlot) => {
 };
 const metadata = (entry: OfficialEntry) => {
   if (entry.entry_type === 'LIBRARY') return 'NON-TEACHING ENTRY - REVIEW';
-  const initials = [...new Set((entry.faculty_assignments ?? []).map(x => x.initials?.trim()).filter(Boolean))].join('+');
+  const initials = [...new Set([...(entry.faculty_assignments ?? []).map(x => x.initials?.trim()), entry.external_trainer_name?.split(' ')[0]].filter(Boolean))].join('+');
   const parts = [typePrefix(entry.entry_type), entry.course?.short_code || entry.course?.code, initials].filter(Boolean);
   if (entry.delivery_mode !== 'ONLINE' && entry.room_code) parts.push(entry.room_code);
   return parts.join('/');
@@ -77,7 +78,7 @@ export function OfficialSectionTimetable({ data }: { data: OfficialTimetableData
   const referenceRows = [...courses.values()].map(group => {
     const entry = group[0];
     const distinctMetadata = [...new Set(group.map(metadata).filter(Boolean))].join('; ');
-    const faculty = [...new Set(group.flatMap(item => (item.faculty_assignments ?? []).map(person => person.name).filter(Boolean)))].join(', ');
+    const faculty = [...new Set(group.flatMap(item => [...(item.faculty_assignments ?? []).map(person => person.name), item.external_trainer_name].filter(Boolean)))].join(', ');
     return { key: entry.course_offering, entry, distinctMetadata, faculty };
   });
 

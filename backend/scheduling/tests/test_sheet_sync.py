@@ -229,7 +229,7 @@ def test_stale_course_offering_is_reported_and_makes_no_fake_faculty_clash(data)
     assert body['clashes'] == [], 'faculty must come from the sheet, not the stale offering'
     assert body['problems'] == [] and body['can_publish']
     assert body['mismatches'] == [{'section': 'CS-1B', 'subject': 'TMP201 Second course', 'database': ['Trainer One'],
-                                   'sheet': 'Other Person', 'can_apply': True}]
+                                   'sheet': 'Other Person', 'status': 'ok', 'can_apply': True}]
     draft = TimetableVersion.objects.get(pk=body['version_id'])
     assert ScheduleEntry.objects.get(version=draft, section__name='CS-1B').faculty_assignments.get().faculty.name == 'Other Person'
 
@@ -252,7 +252,7 @@ def test_unknown_faculty_name_is_never_guessed(data):
     assert body['clashes'] == []
     assert body['unmatched_faculty'] == [{'name': 'Dr. Nobody Known', 'classes': 1, 'cells': ['CS-1B!C7'], 'suggestion': ''}]
     assert ScheduleEntry.objects.get(version_id=body['version_id'], section__name='CS-1B').faculty_assignments.count() == 0
-    assert body['mismatches'][0]['can_apply'] is False
+    assert body['mismatches'][0]['status'] == 'unknown'
 
 
 @pytest.mark.django_db
@@ -272,3 +272,72 @@ def test_update_offering_faculty_previews_then_backs_up_and_applies_only_when_co
     assert data['client'].post(f"{URL}{body['version_id']}/apply-offering-faculty/", {}, format='json').data['changes'] == []
     # the live timetable was not touched
     assert TimetableVersion.objects.get(pk=data['version'].pk).status == 'PUBLISHED'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('sheet_name, shown, external', [
+    ('IBM (Industry Trainer)', 'IBM Industry Trainer (external trainer)', 'IBM Industry Trainer'),
+    ('Dr. Nobody Known', '(unassigned, sheet says Dr. Nobody Known)', ''),
+])
+def test_update_preview_clears_stored_faculty_when_sheet_names_an_external_or_unknown_trainer(data, monkeypatch, sheet_name, shown, external):
+    monkeypatch.setattr(sheet_sync, 'backup_database', lambda label: '/backups/copy.sqlite3')
+    offering = two_sections(data, sheet_name=sheet_name)
+    body = data['client'].post(URL).data
+    url = f"{URL}{body['version_id']}/apply-offering-faculty/"
+    assert data['client'].post(url, {}, format='json').data['changes'] == [
+        {'section': 'CS-1B', 'subject': 'TMP201 Second course', 'from': ['Trainer One'], 'to': [shown]}]
+    assert data['client'].post(url, {'confirmed': True}, format='json').data['updated'] == 1
+    assert offering.faculties.count() == 0  # cleared, and nobody else was guessed
+    offering.refresh_from_db()
+    assert offering.external_trainer == external
+
+
+@pytest.mark.django_db
+def test_external_trainer_is_shown_but_has_no_workload_clash_or_email(data):
+    from scheduling.serializers import ScheduleEntrySerializer
+    from scheduling.services import faculty_mail
+    two_sections(data, sheet_name='IBM')
+    body = data['client'].post(URL).data
+    assert body['external_trainers'] == [{'name': 'IBM Industry Trainer', 'classes': 1}]
+    assert body['unmatched_faculty'] == [] and body['clashes'] == []
+    entry = ScheduleEntry.objects.get(version_id=body['version_id'], section__name='CS-1B')
+    assert entry.faculty_assignments.count() == 0 and entry.external_trainer == 'IBM Industry Trainer'
+    assert ScheduleEntrySerializer(entry).data['external_trainer_name'] == 'IBM Industry Trainer'  # shown on the cell
+    messages, _ = faculty_mail.build_messages(TimetableVersion.objects.get(pk=body['version_id']))
+    assert all('IBM' not in m.body and 'IBM' not in ' '.join(m.to) for m in messages)  # no email, no Faculty record
+    from faculty.models import Faculty
+    assert not Faculty.objects.filter(name__icontains='IBM').exists()
+
+
+@pytest.mark.django_db
+def test_name_suggestion_only_for_the_same_person(data):
+    from faculty.models import Faculty
+    for name, code in (('Dr. Anjali Awasthi', 'S1'), ('Ms. Ayushi Verma', 'S2'), ('Mr. Saurabh Pandey', 'S3'),
+                       ('Dr. Gazala Roohi Fatima', 'S4')):
+        Faculty.objects.create(name=name, employee_code=code, department=data['department'])
+    index = sheet_sync.FacultyIndex()
+    assert index.suggest('Dr. Anjali Awasti') == 'Dr. Anjali Awasthi'
+    assert index.suggest('Mr. Shaurbh Pandey') == 'Mr. Saurabh Pandey'
+    assert index.suggest('Dr. Gazala Fatima') == 'Dr. Gazala Roohi Fatima'
+    assert index.suggest('Ms. Abha Verma') == ''  # Abha and Ayushi are different people
+    assert index.suggest('Dr. Gaurav Kant') == ''
+
+
+@pytest.mark.django_db
+def test_add_missing_faculty_dry_run_commit_and_twice(data, monkeypatch):
+    from django.core.management import call_command
+    from faculty.models import Faculty
+    from institutions.models import Department
+    Department.objects.create(institution=data['department'].institution, name='Computer Science & Engineering', code='CSE')
+    monkeypatch.setattr(sheet_sync, 'backup_database', lambda label: '/backups/copy.sqlite3')
+    monkeypatch.setattr('faculty.management.commands.add_missing_faculty.backup_database', lambda label: '/backups/copy.sqlite3')
+    before = Faculty.objects.count()
+    call_command('add_missing_faculty')
+    assert Faculty.objects.count() == before  # a dry run changes nothing
+    call_command('add_missing_faculty', '--commit')
+    assert Faculty.objects.count() == before + 2
+    call_command('add_missing_faculty', '--commit')
+    assert Faculty.objects.count() == before + 2  # no duplicates
+    added = Faculty.objects.get(employee_code='8874015355')
+    assert (added.name, added.email, added.active, added.department.code) == ('Dr. Gaurav Kant', '', True, 'CSE')
+    assert Faculty.objects.get(employee_code='7571864656').name == 'Ms. Abha Verma'

@@ -139,6 +139,7 @@ SIMPLE_JWT = {
 
 CORS_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',') if o.strip()]
 CORS_ALLOW_CREDENTIALS = True
+CORS_EXPOSE_HEADERS = ['Content-Disposition']  # the PDF buttons read the file name (with the version) from it
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = os.environ.get('EMAIL_HOST', '')
@@ -179,3 +180,7 @@ BROADCAST_SUBJECT_PREFIX = os.environ.get('BROADCAST_SUBJECT_PREFIX', '[BBD Sche
 BROADCAST_MAIL_INTERVAL = float(os.environ.get('BROADCAST_MAIL_INTERVAL', '1'))
 BROADCAST_TEST_ADDRESS = os.environ.get('BROADCAST_TEST_ADDRESS', '').strip()
 
+# Industry trainers who are not Faculty records. A sheet name of the short name, or "<name> (Industry Trainer)",
+# is kept as an external trainer: shown on the timetable, but no workload, clash check or email.
+# Edit this list to add or rename one.
+EXTERNAL_TRAINERS = {'IBM': 'IBM Industry Trainer', 'HCL': 'HCL Industry Trainer'}

@@ -250,6 +250,39 @@ def course_lists(workbook, section_names):
     return found
 
 
+TITLES = {'dr', 'mr', 'ms', 'mrs', 'prof', 'miss'}
+
+
+def _tokens(name):
+    return [re.sub(r'[^a-z]', '', word) for word in str(name or '').casefold().replace('.', ' ').split()
+            if re.sub(r'[^a-z]', '', word) and re.sub(r'[^a-z]', '', word) not in TITLES]
+
+
+def _edits(a, b):
+    """Letters that differ between two words (Levenshtein distance)."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1]
+
+
+def _close_word(a, b):
+    return a == b or (min(len(a), len(b)) >= 5 and _edits(a, b) <= 2)
+
+
+def external_label(text):
+    """The configured external trainer a sheet name stands for ("IBM", "IBM (Industry Trainer)"), else ''."""
+    key = _name_key(text)
+    for short, label in getattr(settings, 'EXTERNAL_TRAINERS', {}).items():
+        base = _name_key(short)
+        if key in (base, base + 'industrytrainer', _name_key(label)):
+            return label
+    return ''
+
+
 class FacultyIndex:
     """Match a sheet's Faculty Name to the Faculty table by employee code or exact full name, never by initials."""
 
@@ -261,10 +294,13 @@ class FacultyIndex:
                 self.by_code[str(person.employee_code).strip().casefold()] = person
 
     def find(self, text):
-        """Return (status, faculty): status is 'none' (cell empty), 'ok', 'unknown' or 'ambiguous'."""
+        """Return (status, faculty): 'none' (cell empty), 'external' (configured industry trainer),
+        'ok', 'unknown' (not in the table) or 'ambiguous'."""
         text = (text or '').strip()
         if not text:
             return 'none', None
+        if external_label(text):
+            return 'external', None
         if text.casefold() in self.by_code:
             return 'ok', self.by_code[text.casefold()]
         matches = self.by_name.get(_name_key(text), [])
@@ -273,8 +309,22 @@ class FacultyIndex:
         return ('ambiguous' if matches else 'unknown'), None
 
     def suggest(self, text):
-        close = difflib.get_close_matches(_name_key(text), [k for k in self.by_name if k], n=1, cutoff=0.75)
-        return self.by_name[close[0]][0].name if close else ''
+        """A hint only, and only for a very close spelling of the same person: every word is the same
+        or one or two letters off (Awasti/Awasthi, Saurabh/Shaurbh). Different first names (Abha, Ayushi)
+        never match. A shorter name that is a word-for-word part of a longer one also counts."""
+        wanted = _tokens(text)
+        if not wanted:
+            return ''
+        for person in self.all:
+            have = _tokens(person.name)
+            if len(have) == len(wanted) and all(_close_word(a, b) for a, b in zip(wanted, have)):
+                return person.name
+            short, long_ = sorted((wanted, have), key=len)
+            if short and len(short) < len(long_) and (len(short) > 1 or len(short[0]) >= 5):
+                it = iter(long_)
+                if all(any(word == other for other in it) for word in short):
+                    return person.name
+        return ''
 
 
 def backup_database(label):
@@ -298,8 +348,8 @@ def backup_database(label):
 def offering_mismatches(lists, sections, offerings, links_by_offering, people):
     """Where a Course Offering's stored faculty differs from the sheet's course list.
 
-    Returns (rows to show, rows the "update from sheet" step may apply). A sheet name that is not in
-    the Faculty table is shown but never applied: nobody is guessed."""
+    Returns (rows to show, rows the "update from sheet" step applies). The sheet is the truth: a name that is
+    an external trainer or not in the Faculty table clears the stored faculty (nobody else is guessed)."""
     names = {person.pk: person.name for person in people.all}
     shown, to_apply = [], []
     for section_name, codes in sorted(lists.items()):
@@ -309,16 +359,18 @@ def offering_mismatches(lists, sections, offerings, links_by_offering, people):
             if not offering:
                 continue
             status, person = people.find(text)
+            if status == 'ambiguous':
+                continue
             stored = {link.faculty_id for link in links_by_offering.get(offering.pk, [])}
             wanted = {person.pk} if status == 'ok' else set()
-            if status == 'ambiguous' or stored == wanted:
+            target_external = external_label(text) if status == 'external' else ''
+            if stored == wanted and (offering.external_trainer or '') == target_external:
                 continue
-            can_apply = status in ('ok', 'none')
             shown.append({'section': section_name, 'subject': f'{code} {offering.course.name}',
-                          'database': sorted(names[pk] for pk in stored), 'sheet': text or '(blank)',
-                          'can_apply': can_apply})
-            if can_apply:
-                to_apply.append({'offering': str(offering.pk), 'faculty': [str(pk) for pk in wanted]})
+                          'database': sorted(names[pk] for pk in stored) + ([offering.external_trainer] if offering.external_trainer else []),
+                          'sheet': text or '(blank)', 'status': status, 'can_apply': True})
+            to_apply.append({'offering': str(offering.pk), 'faculty': [str(pk) for pk in wanted],
+                             'external': target_external, 'sheet': text})
     return shown, to_apply
 
 
@@ -347,7 +399,7 @@ def sync(user):
     lists = course_lists(workbook, set(sections))
     people = FacultyIndex()
     roles = {(link.course_offering_id, link.faculty_id): link.role for links in faculty.values() for link in links}
-    unmatched = {}
+    unmatched, external = {}, {}
     slots = {t.order: t for t in TimeSlot.objects.filter(
         template_id=live.entries.values_list('start_slot__template_id', flat=True).first())}
     problems = [{'sheet': '', 'cell': '', 'value': '', 'message': f'No sheet found for section {name}.'}
@@ -396,6 +448,10 @@ def sync(user):
             if status == 'ok':
                 ScheduleEntryFaculty.objects.create(schedule_entry=entry, faculty=person,
                                                     role=roles.get((offering.pk, person.pk), 'PRIMARY'))
+            elif status == 'external':
+                label = external_label(name)
+                ScheduleEntry.objects.filter(pk=entry.pk).update(external_trainer=label)
+                external[label] = external.get(label, 0) + 1
             elif status == 'ambiguous':
                 problem(item, f'Faculty "{name}" matches more than one person in the Faculty table.')
             elif status == 'unknown':
@@ -415,6 +471,7 @@ def sync(user):
             'entries': len(cells), 'library_periods': len(reserved), 'problems': problems, 'clashes': clashes,
             'diff': diff_versions(live, draft), 'running_temporary_plans': ending_plans,
             'mismatches': mismatches,
+            'external_trainers': [{'name': name, 'classes': count} for name, count in sorted(external.items())],
             'unmatched_faculty': [{'name': name, 'classes': len(cells_), 'cells': cells_[:3], 'suggestion': people.suggest(name)}
                                   for name, cells_ in sorted(unmatched.items())],
             'faculty_to_email': len(faculty_mail.build_messages(draft)[0]), 'email_configured': faculty_mail.configured(),
@@ -484,17 +541,23 @@ def _draft_for_offering_update(version_id):
 
 def offering_faculty_changes(version_id):
     """What "update Course Offering faculty from the sheet" would change right now."""
-    wanted = {item['offering']: set(item['faculty']) for item in _draft_for_offering_update(version_id)}
+    wanted = {item['offering']: item for item in _draft_for_offering_update(version_id)}
     offerings = CourseOffering.objects.filter(pk__in=list(wanted)).select_related('course', 'section').prefetch_related(
         'faculties__faculty')
     changes = []
     for offering in offerings:
+        item = wanted[str(offering.pk)]
         have = {str(link.faculty_id): link.faculty.name for link in offering.faculties.all()}
-        if set(have) == wanted[str(offering.pk)]:
+        if set(have) == set(item['faculty']) and (offering.external_trainer or '') == item.get('external', ''):
             continue
-        target = {str(p.pk): p.name for p in Faculty.objects.filter(pk__in=wanted[str(offering.pk)])}
+        target = sorted(p.name for p in Faculty.objects.filter(pk__in=item['faculty']))
+        if item.get('external'):
+            target = [f"{item['external']} (external trainer)"]
+        elif not target:
+            target = [f"(unassigned, sheet says {item.get('sheet') or 'blank'})" if item.get('sheet') else '(unassigned)']
+        before = sorted(have.values()) + ([offering.external_trainer] if offering.external_trainer else [])
         changes.append({'section': offering.section.name, 'subject': f'{offering.course.code} {offering.course.name}',
-                        'from': sorted(have.values()), 'to': sorted(target.values())})
+                        'from': before, 'to': target})
     return sorted(changes, key=lambda c: (c['section'], c['subject']))
 
 
@@ -506,19 +569,21 @@ def apply_offering_faculty(version_id, user, confirmed=False):
     if not changes:
         return {'applied': True, 'changes': [], 'backup': '', 'updated': 0}
     backup = backup_database('offering_faculty_from_sheet')
-    wanted = {item['offering']: item['faculty'] for item in _draft_for_offering_update(version_id)}
+    wanted = {item['offering']: item for item in _draft_for_offering_update(version_id)}
     updated = 0
     with transaction.atomic():
         for offering in CourseOffering.objects.filter(pk__in=list(wanted)):
-            target = set(wanted[str(offering.pk)])
+            item = wanted[str(offering.pk)]
+            target = set(item['faculty'])
             have = {str(link.faculty_id): link for link in CourseOfferingFaculty.objects.filter(course_offering=offering)}
-            if set(have) == target:
+            if set(have) == target and (offering.external_trainer or '') == item.get('external', ''):
                 continue
             for pk, link in have.items():
                 if pk not in target:
                     link.delete()
             for pk in target - set(have):
                 CourseOfferingFaculty.objects.create(course_offering=offering, faculty_id=pk, role='PRIMARY', priority=1)
+            CourseOffering.objects.filter(pk=offering.pk).update(external_trainer=item.get('external', ''))
             updated += 1
         record('COURSE_OFFERING_FACULTY_UPDATED_FROM_SHEET', user, entity_type='TimetableVersion', entity_id=version_id,
                metadata={'offerings': updated, 'backup': backup})

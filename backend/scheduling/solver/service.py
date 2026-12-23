@@ -952,7 +952,7 @@ def apply_generation(run):
  scope=set(run.input_config.get('section_ids') or []);mode=run.mode
  for entry in run.source_version.entries.prefetch_related('faculty_assignments').all():
   if mode=='REBUILD_UNLOCKED' and (not scope or str(entry.section_id) in scope) and not entry.locked:continue
-  clone=ScheduleEntry.objects.create(version=new,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note)
+  clone=ScheduleEntry.objects.create(version=new,section=entry.section,course_offering=entry.course_offering,weekday=entry.weekday,start_slot=entry.start_slot,block_length=entry.block_length,room=entry.room,entry_type=entry.entry_type,delivery_mode=entry.delivery_mode,locked=entry.locked,note=entry.note,external_trainer=entry.external_trainer)
   ScheduleEntryFaculty.objects.bulk_create([ScheduleEntryFaculty(schedule_entry=clone,faculty_id=assignment.faculty_id,role=assignment.role) for assignment in entry.faculty_assignments.all()])
  for item in generated_entries:
   delivery_mode=item.get('delivery_mode','OFFLINE')

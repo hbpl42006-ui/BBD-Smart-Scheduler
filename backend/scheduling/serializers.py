@@ -10,6 +10,7 @@ class TimetableVersionSerializer(serializers.ModelSerializer):
 class ScheduleEntrySerializer(serializers.ModelSerializer):
     weekday=serializers.IntegerField()
     faculty_assignments=serializers.SerializerMethodField()
+    external_trainer_name=serializers.SerializerMethodField()
     course=serializers.SerializerMethodField(); section_name=serializers.CharField(source='section.name',read_only=True); room_code=serializers.CharField(source='room.code',read_only=True)
     class Meta: model=ScheduleEntry; fields='__all__'; extra_fields=('course','section_name','room_code')
     def validate(self, attrs):
@@ -23,6 +24,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             semester=section.semester
             attrs['delivery_mode']=expected_delivery_mode(section,weekday,semester)
         return attrs
+    def get_external_trainer_name(self,obj): return obj.external_trainer or ''
     def get_course(self,obj): return {'id':str(obj.course_offering.course_id),'code':obj.course_offering.course.code,'name':obj.course_offering.course.name,'short_code':obj.course_offering.course.short_code,'credit':obj.course_offering.course.credit}
     def get_faculty_assignments(self,obj):
         assignments=[]

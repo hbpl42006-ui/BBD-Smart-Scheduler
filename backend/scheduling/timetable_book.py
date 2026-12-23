@@ -2,7 +2,9 @@
 import zlib
 from collections import defaultdict
 
+from django.core.exceptions import ValidationError
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -69,11 +71,25 @@ def _subject(offering):
 
 def _cell_label(entry):
     faculty = [a.faculty for a in entry.faculty_assignments.all()]
-    initials = '+'.join(f.initials for f in faculty if f.initials)
+    external = entry.external_trainer
+    initials = '+'.join([f.initials for f in faculty if f.initials] + ([external.split()[0]] if external else []))
     prefix = 'P' if entry.entry_type in ('PRACTICAL', 'LAB') else 'L'
     room = entry.room.code if entry.room and entry.delivery_mode != 'ONLINE' else ''
     label = f'{prefix}/{_subject(entry.course_offering)}/{initials}'
     return f'{label}/{room}' if room else label
+
+
+def _taught_by(entries, offering_id):
+    """(Faculty records, external trainer names) on the class rows of one offering, in first-seen order."""
+    people, external = {}, []
+    for entry in entries:
+        if entry.course_offering_id != offering_id:
+            continue
+        for link in entry.faculty_assignments.all():
+            people.setdefault(link.faculty_id, link.faculty)
+        if entry.external_trainer and entry.external_trainer not in external:
+            external.append(entry.external_trainer)
+    return list(people.values()), external
 
 
 def _semester_number(section):
@@ -81,7 +97,7 @@ def _semester_number(section):
     return section.year * 2 - offset
 
 
-def _draw_page(section, slots, entries, reservations, offerings, trainings=()):
+def _draw_page(section, slots, entries, reservations, offerings, trainings=(), footer=''):
     canvas = _Canvas()
     program = section.program
     degree = 'M.Tech' if program.code.upper().startswith('MTECH') else 'B.Tech'
@@ -203,13 +219,13 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=()):
     table_rows = []
     for offering in offerings:
         course = offering.course
-        faculty = [link.faculty for link in offering.faculties.all()]
+        faculty, external = _taught_by(entries, offering.pk)  # from this version's class rows, never from the Course Offering
         prefix = 'P' if offering.default_class_type == 'PRACTICAL' else 'L'
-        initials = '+'.join(f.initials for f in faculty if f.initials)
+        initials = '+'.join([f.initials for f in faculty if f.initials] + [name.split()[0] for name in external])
         credit = '' if course.credit is None else f'{float(course.credit):g}'
         table_rows.append([credit, course.code, course.name,
                            f'{prefix}/{_subject(offering)}/{initials}',
-                           ', '.join(f.name for f in faculty)])
+                           ', '.join([f.name for f in faculty] + external)])
     table_rows.append(['', '', 'Library', 'LIB', ''])
     size = min(8, course_h * 0.62)
     for row in table_rows:
@@ -223,6 +239,8 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=()):
         person = signatories.get(key) or {}
         canvas.fitted(x, 30, 220, person.get('name', ''), 9.5, True)
         canvas.fitted(x, 18, 220, person.get('title', ''), 9, True)
+    if footer:
+        canvas.fitted(0, 5, PAGE_W, footer, 7)
     return canvas.commands
 
 
@@ -255,10 +273,53 @@ def _build_pdf(pages):
     return bytes(pdf)
 
 
-def build_timetable_book(sections, version=None, trainings=None):
+def version_label(version):
+    """"Live v19" for the published version, "Draft v24 (not published)" for a draft."""
+    if version.status == TimetableVersion.Status.PUBLISHED:
+        return f'Live v{version.version_no}'
+    suffix = ' (not published)' if version.status == TimetableVersion.Status.DRAFT else ''
+    return f'{version.get_status_display()} v{version.version_no}{suffix}'
+
+
+def resolve_version(source='live', version_id=None):
+    """The version a PDF is built from: an explicit id, the latest draft (source=draft) or the live one (None).
+
+    Raises LookupError with a message for the user when it does not exist."""
+    base = TimetableVersion.objects.select_related('timetable__semester__session')
+    if version_id:
+        try:
+            found = base.filter(pk=version_id).first()
+        except (ValueError, ValidationError):
+            found = None
+        if not found:
+            raise LookupError('That timetable version does not exist.')
+        return found
+    if source == 'draft':
+        found = base.filter(status=TimetableVersion.Status.DRAFT, timetable__active=True,
+                            timetable__semester__type='EVEN').order_by('-created_at', '-version_no').first()
+        if not found:
+            raise LookupError('There is no draft timetable to download.')
+        return found
+    if source not in ('', 'live', None):
+        raise LookupError('Choose Live (published) or Latest draft.')
+    return None
+
+
+def pdf_response(content, kind, labels, versions):
+    """A PDF download named after the version, and never cached."""
+    name = '_'.join(label.split(' (')[0].replace(' ', '_') for label in labels) or 'Timetables'
+    response = HttpResponse(content, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{kind}_{name}.pdf"'
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def build_timetable_book(sections, version=None, trainings=None, info=None):
     """Return (pdf_bytes, semester) for the published Even Semester, or None.
 
     For a training PDF pass its base version and {section_id: [(weekdays, first slot id, periods, lines)]}.
+    `info`, if given, is filled with {'labels': [...]} naming the versions the book was built from.
+    Faculty names always come from the class rows of that version, never from the Course Offering.
     """
     semester = version.timetable.semester if version else \
         Semester.objects.select_related('session').filter(type='EVEN').order_by('-start_date').first()
@@ -270,6 +331,10 @@ def build_timetable_book(sections, version=None, trainings=None):
     ).order_by('published_at', 'version_no')
     for item in published:
         versions[item.timetable.department_id] = item
+    labels = [version_label(item) for item in versions.values()]
+    if info is not None:
+        info['labels'] = labels
+    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {timezone.localtime():%d %b %Y %H:%M}"
 
     sections = list(sections.filter(semester=semester).select_related(
         'program__department__institution', 'semester__session', 'coordinator',
@@ -290,7 +355,7 @@ def build_timetable_book(sections, version=None, trainings=None):
     offerings = defaultdict(list)
     for offering in CourseOffering.objects.filter(semester=semester, active=True).select_related(
         'course',
-    ).prefetch_related('faculties__faculty').order_by('default_class_type', 'course__code'):
+    ).order_by('default_class_type', 'course__code'):
         offerings[offering.section_id].append(offering)
     slots_by_template = defaultdict(list)
     for slot in TimeSlot.objects.order_by('order'):
@@ -306,7 +371,7 @@ def build_timetable_book(sections, version=None, trainings=None):
         position = {slot.pk: index for index, slot in enumerate(slots)}
         training = [(days, position[start], length, lines)
                     for days, start, length, lines in (trainings or {}).get(section.pk, []) if start in position]
-        pages.append(_draw_page(section, slots, entries[key], reservations[key], offerings[section.pk], training))
+        pages.append(_draw_page(section, slots, entries[key], reservations[key], offerings[section.pk], training, footer))
     return (_build_pdf(pages), semester) if pages else None
 
 
@@ -330,11 +395,12 @@ class AllSectionTimetablesPdf(APIView):
         sections = _allowed_sections(request.user)
         if sections is None:
             return Response({'detail': 'You do not have permission to download all section timetables.'}, status=403)
-        built = build_timetable_book(sections)
+        try:
+            version = resolve_version(request.query_params.get('source'), request.query_params.get('version'))
+        except LookupError as error:
+            return Response({'detail': str(error)}, status=404)
+        info = {}
+        built = build_timetable_book(sections, version, info=info)
         if not built:
             return Response({'detail': 'No published Even Semester timetable is available.'}, status=404)
-        content, semester = built
-        filename = f'All_Section_Timetables_{semester.name}_{semester.session.name}'.replace('Semester', 'Sem')
-        response = HttpResponse(content, content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="{filename.replace(" ", "_")}.pdf"'
-        return response
+        return pdf_response(built[0], 'Timetables', info['labels'], version)
