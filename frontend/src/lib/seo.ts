@@ -16,28 +16,28 @@ export type PublicPage = {
 export const PUBLIC_PAGES: PublicPage[] = [
   {
     path: '/', updated: '2026-12-23', changeFrequency: 'weekly', priority: 1,
-    title: 'BBD Smart Scheduler | BBD University Timetable Scheduler',
-    description: 'BBD Smart Scheduler is the university timetable scheduler for BBD University School of Engineering: clash free section, faculty and room timetables and PDFs.',
+    title: 'BBD Smart Scheduler | Faculty Timetable, BBD University',
+    description: 'Your timetable, always up to date. BBD Smart Scheduler gives every faculty member of BBD University, School of Engineering, a weekly timetable and PDF.',
   },
   {
     path: '/features', updated: '2026-12-23', changeFrequency: 'monthly', priority: 0.8,
-    title: 'Features | BBD Smart Scheduler Timetable Management',
-    description: 'What BBD Smart Scheduler does: automatic timetable generation, clash checks, faculty workload, Google Sheet sync, faculty timetable PDFs and email on publish.',
+    title: 'Features | My Timetable and Workload, BBD Smart Scheduler',
+    description: 'See your weekly timetable, hours split into theory and practical, your free day, room and section details, and download your timetable as a PDF.',
   },
   {
     path: '/about', updated: '2026-12-23', changeFrequency: 'monthly', priority: 0.6,
     title: 'About BBD Smart Scheduler | BBD School of Engineering',
-    description: 'BBD Smart Scheduler is the timetable system built for BBD University School of Engineering, to plan section, faculty and room timetables in one place.',
+    description: 'BBD Smart Scheduler replaces many separate timetable sheets with one system, built for the faculty of BBD University, School of Engineering.',
   },
   {
     path: '/faq', updated: '2026-12-23', changeFrequency: 'monthly', priority: 0.7,
-    title: 'FAQ | BBD Smart Scheduler Timetable Software Questions',
-    description: 'Answers about BBD Smart Scheduler: who can use it, how clash checks work, Google Sheet sync, faculty timetable PDFs and how timetable data stays private.',
+    title: 'FAQ | BBD Smart Scheduler Faculty Timetable Questions',
+    description: 'Answers for faculty: who can sign in, what to do if you cannot, how to download your timetable, why it changed and how your data stays private.',
   },
   {
     path: '/contact', updated: '2026-12-23', changeFrequency: 'yearly', priority: 0.4,
-    title: 'Contact BBD Smart Scheduler | Timetable Help and Support',
-    description: 'Contact the BBD Smart Scheduler team for account access, timetable questions or corrections. The app itself is private, only this information is public.',
+    title: 'Contact | BBD Smart Scheduler Account and Timetable Help',
+    description: 'Need your account or found a mistake in your timetable? Contact your department Timetable Coordinator. Timetable data is never shown on this public site.',
   },
 ];
 

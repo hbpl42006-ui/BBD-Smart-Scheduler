@@ -66,3 +66,10 @@ test('faq has 6 to 8 real questions', () => {
   assert.ok(FAQ.length >= 6 && FAQ.length <= 8);
   for (const item of FAQ) assert.ok(item.question.endsWith('?') && item.answer.length > 40);
 });
+
+test('public copy has no em dash and speaks to faculty', () => {
+  const copy = JSON.stringify([FAQ, PUBLIC_PAGES]);
+  assert.ok(!copy.includes('\u2014'));
+  assert.ok(FAQ.some(item => /faculty/i.test(item.answer)));
+  assert.ok(!/google sheet|clash/i.test(copy));
+});

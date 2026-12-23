@@ -439,3 +439,43 @@
   .fts-grid { min-width: 0; }
   .fts-yellow, .fts-bar, .fts-grey { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+/* ---- Public site design tokens and motion (home, features, about, faq, contact, login) ---- */
+@theme {
+  --color-navy: #0b2a5b;
+  --color-navy-700: #123a7a;
+  --color-navy-900: #071c3f;
+  --color-crimson: #d7263d;
+  --color-canvas: #f7f8fb;
+  --color-ink: #0f172a;
+  --color-muted: #475569;
+}
+
+@keyframes site-rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes site-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+
+/* Plays once on load, ends fully visible, so a page without JavaScript is never hidden. */
+.site-hero-in { animation: site-rise 0.7s ease-out both; }
+.site-hero-in-2 { animation: site-rise 0.7s ease-out 0.12s both; }
+.site-hero-in-3 { animation: site-rise 0.8s ease-out 0.22s both; }
+.site-float { animation: site-float 6s ease-in-out infinite; }
+.site-float-2 { animation: site-float 7s ease-in-out 1.2s infinite; }
+
+/* Scroll reveal for browsers that support scroll driven animations; everywhere else the content is simply visible. */
+@supports (animation-timeline: view()) {
+  .site-reveal { animation: site-rise linear both; animation-timeline: view(); animation-range: entry 5% entry 35%; }
+}
+
+.site-navy {
+  background-color: #0b2a5b;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px), linear-gradient(135deg, #071c3f 0%, #0b2a5b 55%, #123a7a 100%);
+  background-size: 22px 22px, 100% 100%;
+}
+.site-card { transition: transform 0.2s ease, box-shadow 0.2s ease; }
+.site-card:hover { transform: translateY(-3px); box-shadow: 0 12px 28px -12px rgba(11, 42, 91, 0.22); }
+
+@media (prefers-reduced-motion: reduce) {
+  .site-hero-in, .site-hero-in-2, .site-hero-in-3, .site-float, .site-float-2, .site-reveal { animation: none !important; }
+  .site-card, .site-card:hover { transition: none; transform: none; }
+  html { scroll-behavior: auto; }
+}

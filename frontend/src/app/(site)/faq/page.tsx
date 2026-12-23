@@ -1,8 +1,8 @@
+import { ChevronDown } from 'lucide-react';
 import { JsonLd } from '@/components/site/JsonLd';
-import { PageShell } from '@/components/site/SiteChrome';
+import { PageHeading, PageShell } from '@/components/site/SiteChrome';
 import { FAQ } from '@/lib/faq';
 import { pageMetadata } from '@/lib/seo';
-import Link from 'next/link';
 
 export const metadata = pageMetadata('/faq');
 
@@ -13,19 +13,18 @@ export default function Faq() {
         '@context': 'https://schema.org', '@type': 'FAQPage',
         mainEntity: FAQ.map(item => ({ '@type': 'Question', name: item.question, acceptedAnswer: { '@type': 'Answer', text: item.answer } })),
       }} />
-      <h1 className="text-3xl font-bold text-slate-900">BBD Smart Scheduler: frequently asked questions</h1>
-      <div className="mt-8 max-w-3xl space-y-6">
+      <PageHeading eyebrow="FAQ" title="Questions from faculty." />
+      <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
         {FAQ.map(item => (
-          <section key={item.question}>
-            <h2 className="text-xl font-semibold text-slate-900">{item.question}</h2>
-            <p className="mt-2 text-lg leading-relaxed text-slate-700">{item.answer}</p>
-          </section>
+          <details key={item.question} className="group p-1">
+            <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 rounded-xl px-5 py-3 text-left text-lg font-semibold tracking-tight marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy [&::-webkit-details-marker]:hidden">
+              <h2 className="text-lg font-semibold">{item.question}</h2>
+              <ChevronDown aria-hidden className="size-5 shrink-0 text-muted transition group-open:rotate-180" />
+            </summary>
+            <p className="px-5 pb-5 leading-relaxed text-muted">{item.answer}</p>
+          </details>
         ))}
       </div>
-      <p className="mt-10 text-slate-700">
-        More about the product: <Link href="/features" className="text-blue-900 underline">features</Link> and{' '}
-        <Link href="/about" className="text-blue-900 underline">about</Link>. Still stuck? <Link href="/contact" className="text-blue-900 underline">Contact us</Link>.
-      </p>
     </PageShell>
   );
 }

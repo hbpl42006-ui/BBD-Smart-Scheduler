@@ -1,70 +1,58 @@
+import { CalendarDays, Clock, Download, EyeOff, Layers, LockKeyhole, Mail, MapPin, Smartphone, SunMedium, PieChart, BellRing } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import Link from 'next/link';
-import { PageShell } from '@/components/site/SiteChrome';
+import { PageHeading, buttonPrimary } from '@/components/site/SiteChrome';
 import { pageMetadata } from '@/lib/seo';
 
 export const metadata = pageMetadata('/features');
 
-const GROUPS: { title: string; items: [string, string][] }[] = [
-  {
-    title: 'Building the timetable',
-    items: [
-      ['Automatic timetable generation', 'The automatic timetable generator for colleges places theory classes, labs and multi period blocks into the weekly slots of each section.'],
-      ['Clash checks', 'Room, faculty and section clashes are checked. A version with blocking clashes cannot be approved or published.'],
-      ['Drafts, review and publish', 'Changes are made in a draft. A draft is reviewed, approved and then published as the live timetable. Older versions are kept.'],
-      ['Sync from Google Sheet', 'A department can keep its timetable in a Google Sheet. Sync reads it, lists problems and clashes, and creates a draft for review.'],
-    ],
-  },
-  {
-    title: 'Timetables and PDFs',
-    items: [
-      ['Section, faculty and room timetables', 'Each section, faculty member and room has a timetable view.'],
-      ['PDF for every section', 'One PDF with all section timetables, one page per section, from the live timetable or the latest draft.'],
-      ['Individual faculty timetable PDFs', 'One page per faculty member with their classes, weekly hours, free day and the Head and Dean signature blocks.'],
-    ],
-  },
-  {
-    title: 'Faculty and communication',
-    items: [
-      ['Faculty workload and availability', 'Weekly hours split into theory and practical, free days, and workload policies for faculty workload and timetable management.'],
-      ['Email to faculty on publish', 'When a timetable is published, each selected faculty member can be emailed only their own timetable PDF.'],
-      ['Broadcast mail', 'Administrators can send a message to all faculty or to selected faculty.'],
-      ['Training and temporary schedules', 'Plan training weeks and temporary changes on top of the regular timetable, with a clash check.'],
-    ],
-  },
-  {
-    title: 'Access and privacy',
-    items: [
-      ['Role based access', 'Administrators, department heads, timetable coordinators and faculty see only what their role allows.'],
-      ['Private data', 'Timetables, faculty details and room data are shown only after signing in. The public pages describe the product only.'],
-    ],
-  },
+const GROUPS: { title: string; items: { icon: LucideIcon; title: string; text: string }[] }[] = [
+  { title: 'Your timetable', items: [
+    { icon: CalendarDays, title: 'My weekly timetable', text: 'A clear grid of your week, with your free day highlighted.' },
+    { icon: MapPin, title: 'Room and section details', text: 'Every class shows its section and room, with full details on tap.' },
+    { icon: Layers, title: 'Temporary changes on top', text: 'Training weeks and other temporary schedules appear over your regular timetable.' },
+    { icon: Download, title: 'Download as PDF', text: 'One PDF of your own timetable, ready to print or share.' },
+  ] },
+  { title: 'Your workload', items: [
+    { icon: PieChart, title: 'Weekly hours split', text: 'Total hours with theory and practical shown separately.' },
+    { icon: SunMedium, title: 'Free day', text: 'See at a glance which day of the week you are free.' },
+  ] },
+  { title: 'Stay informed', items: [
+    { icon: Mail, title: 'Email on publish', text: 'Get your timetable PDF by email when a new version is published.' },
+    { icon: BellRing, title: 'Always the latest', text: 'You see the published timetable, so it matches what the department announced.' },
+    { icon: Smartphone, title: 'Phone, tablet and laptop', text: 'Works in any modern browser, and the grid scrolls sideways on small screens.' },
+    { icon: Clock, title: 'Times in AM and PM', text: 'Every time is shown in the 12 hour format.' },
+  ] },
+  { title: 'Private and secure', items: [
+    { icon: LockKeyhole, title: 'Sign in with your university email', text: 'Accounts are created by the university.' },
+    { icon: EyeOff, title: 'Only your own data', text: 'You see your own timetable only. This public site shows no timetable data.' },
+  ] },
 ];
 
 export default function Features() {
   return (
-    <PageShell>
-      <h1 className="text-3xl font-bold text-slate-900">Features of BBD Smart Scheduler</h1>
-      <p className="mt-3 max-w-3xl text-lg text-slate-700">
-        Everything the School of Engineering needs to plan, check, publish and share the BBD University timetable.
-      </p>
-      {GROUPS.map(group => (
-        <section key={group.title} className="mt-10 space-y-4">
-          <h2 className="text-2xl font-semibold text-slate-900">{group.title}</h2>
-          <ul className="grid gap-4 sm:grid-cols-2">
-            {group.items.map(([title, text]) => (
-              <li key={title} className="rounded-xl border border-slate-200 p-4">
-                <h3 className="font-semibold text-slate-900">{title}</h3>
-                <p className="mt-1 text-slate-700">{text}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-      <p className="mt-10 text-slate-700">
-        Questions? See the <Link href="/faq" className="text-blue-900 underline">FAQ</Link> or{' '}
-        <Link href="/about" className="text-blue-900 underline">read about the project</Link>.{' '}
-        Already have an account? <Link href="/login" className="text-blue-900 underline">Sign in</Link>.
-      </p>
-    </PageShell>
+    <main className="mx-auto w-full max-w-[1120px] flex-1 px-5 py-14 md:py-20">
+      <PageHeading eyebrow="Features" title="Everything you need to know about your week." intro="BBD Smart Scheduler is built around one question: what do I teach, where and when?" />
+      <div className="space-y-16">
+        {GROUPS.map(group => (
+          <section key={group.title} aria-labelledby={group.title.replace(/\s/g, '-')}>
+            <h2 id={group.title.replace(/\s/g, '-')} className="site-reveal mb-6 text-2xl font-semibold tracking-tight">{group.title}</h2>
+            <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {group.items.map(({ icon: Icon, title, text }) => (
+                <li key={title} className="site-reveal site-card rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                  <span className="mb-4 inline-flex size-10 items-center justify-center rounded-xl bg-navy/10 text-navy"><Icon aria-hidden className="size-5" /></span>
+                  <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
+                  <p className="mt-1.5 leading-relaxed text-muted">{text}</p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+      <div className="mt-20 rounded-3xl bg-canvas p-10 text-center">
+        <h2 className="text-2xl font-semibold tracking-tight">Ready to see your week?</h2>
+        <Link href="/login" className={`${buttonPrimary} mt-5`}>Sign in</Link>
+      </div>
+    </main>
   );
 }

@@ -80,3 +80,42 @@ test('manifest and share image exist', async () => {
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('content-type'), 'image/png');
 });
+
+// ---- Public page content: faculty only, no admin talk, no real data, no em dash ----
+const ADMIN_WORDS = /Google Sheet|clash|automatic(ally)? generat|draft|coordinator tool/i;
+for (const path of PUBLIC) {
+  test(`public ${path}: faculty copy only, no em dash, no admin jargon in visible text`, async () => {
+    const { html } = await get(path);
+    const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ');
+    assert.ok(!/\u2014/.test(text), 'em dash found');
+    assert.doesNotMatch(text, ADMIN_WORDS);
+    assert.doesNotMatch(text, /will be added here soon/i);
+  });
+}
+
+test('home page: one Sign in call to action, sticky header, mockup is hidden from assistive tech and uses dummy names', async () => {
+  const { html } = await get('/');
+  assert.match(html, /Your timetable, always up to date\./);
+  assert.match(html, /href="\/login"/);
+  assert.match(html, /aria-hidden="true"[^>]*>[\s\S]*Dr\. A\. Sharma/);
+  assert.match(html, /Course 101/);
+  assert.match(html, /sticky top-0/);
+  assert.match(html, /aria-label="(Open|Close) menu"/);
+});
+
+test('contact page: coordinator card, and no mailto button unless NEXT_PUBLIC_CONTACT_EMAIL is set', async () => {
+  const { html } = await get('/contact');
+  assert.match(html, /Contact your department Timetable Coordinator/);
+  if (!process.env.NEXT_PUBLIC_CONTACT_EMAIL) assert.doesNotMatch(html, /href="mailto:/);
+});
+
+test('login page: labelled fields with the right autocomplete, no prefilled values, noindex', async () => {
+  const { html } = await get('/login');
+  assert.match(html, /autoComplete="username"|autocomplete="username"/i);
+  assert.match(html, /autocomplete="current-password"/i);
+  assert.match(html, /placeholder="name@bbdu\.ac\.in"/);
+  assert.match(html, /University email/);
+  assert.doesNotMatch(html, /<input[^>]*value="[^"]+"[^>]*(type="email"|type="password")/);
+  assert.doesNotMatch(html, /Forgot password/i);
+  assert.match(html, /<meta name="robots" content="noindex, nofollow"/);
+});
