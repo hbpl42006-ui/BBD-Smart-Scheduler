@@ -81,3 +81,35 @@ def test_page_data_matches_pdf(live):
     for item in (i for row in model['rows'] for cell in row['cells'] for i in cell['items']):
         assert item['subject'][:20] in text or item['section'] in text
     assert '13:00' not in text and '16:00' not in text and '14:00' not in text
+
+
+def test_signoff_sits_under_the_table_and_above_the_page_edge():
+    from scheduling.timetable_book import SIGNOFF_GAP, SIGNOFF_MIN_NAME_Y, _Canvas, draw_signoff
+
+    def name_y(table_end):
+        canvas = _Canvas()
+        draw_signoff(canvas, 28, 800, [{'name': 'Head Name', 'title': 'Head-B.Tech'}], {'name': 'Dean Name', 'title': 'Dean'}, table_end=table_end)
+        return canvas.commands
+
+    short, long_ = '\n'.join(map(str, name_y(400))), '\n'.join(map(str, name_y(120)))
+    assert f'{400 - SIGNOFF_GAP:g}' in short       # short table: block follows the table
+    assert f'{SIGNOFF_MIN_NAME_Y:g}' in long_      # long table: never lower than 25 mm from the edge
+
+
+def test_long_subject_table_moves_signatures_together_to_next_page(live):
+    from scheduling import faculty_book
+    from scheduling.models import Section
+
+    info = {}
+    faculty_book.build_faculty_book(Section.objects.all(), include_empty=True, version=live['version'], info=info, only=[live['faculty'].pk])
+    model = dict(info['models'][live['faculty'].pk])
+    row = {'code': 'X1', 'name': 'Extra course', 'kind': 'Theory', 'hours': 1, 'sections': 'A'}
+    model['subjects'] = [dict(row, code=f'X{i}') for i in range(25)]
+    extra = []
+    first = faculty_book._draw_page(model, extra)
+    text = lambda cmds: ' '.join(map(str, cmds))
+    assert len(extra) == 1
+    assert 'Dean' not in text(first) and 'Dean' in text(extra[0])
+    model['subjects'] = model['subjects'][:2]
+    extra = []
+    assert 'Dean' in text(faculty_book._draw_page(model, extra)) and extra == []

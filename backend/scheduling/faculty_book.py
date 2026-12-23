@@ -136,7 +136,13 @@ def build_page_model(faculty, department, semester, slots, entries, footer='', v
     }
 
 
-def _draw_page(model):
+FAC_SIGNOFF_GAP = 54        # about 19 mm under the subjects table
+FAC_SIGNOFF_MIN_NAME_Y = 97  # the block's last line is at least 30 mm above the page edge
+FAC_MIN_ROW_H = 10           # below this the table would be unreadable, so the signatures go to the next page
+
+
+def _draw_page(model, extra=None):
+    """One faculty page. `extra` (a list) receives a continuation page when the signatures do not fit under the table."""
     canvas = _Canvas()
     for index, (line, size) in enumerate(zip(model['headings'], (15, 12, 11, 11))):
         canvas.fitted(0, 572 - index * 15, PAGE_W, line, size, True)
@@ -201,7 +207,10 @@ def _draw_page(model):
     columns = [70, 300, 60, 60, table_w - 490]
     positions = [LEFT + sum(columns[:i]) for i in range(len(columns))]
     y = bar - 4
-    row_h = min(13, (y - 52) / (len(table) + 1))  # the signatures sit below y=52
+    row_h = min(13, (y - FAC_SIGNOFF_MIN_NAME_Y - 24) / (len(table) + 1))  # leave room for the signatures
+    next_page = row_h < FAC_MIN_ROW_H and extra is not None
+    if next_page:  # long table: it gets the whole page, the signatures move together to the next one
+        row_h = min(13, max(FAC_MIN_ROW_H, (y - 30) / (len(table) + 1)))
     for x0, width, title in zip(positions, columns, ['Code', 'Course Name', 'Type', 'Hours', 'Sections']):
         canvas.rect(x0, y - row_h, width, row_h, YELLOW)
         canvas.fitted(x0, y - row_h + 3, width, title, 8, True)
@@ -215,9 +224,19 @@ def _draw_page(model):
             canvas.fitted(x0, y + row_h / 2 - size * 0.35, width, value, size, center=number in (0, 2, 3))
     if not table:
         canvas.text(LEFT + 6, y - 14, 'No classes allotted', 11, True)
-    draw_signoff(canvas, LEFT, RIGHT, model['signoff']['heads'], model['signoff']['dean'])
     if model['footer']:
         canvas.fitted(0, 5, PAGE_W, model['footer'], 7)
+    if next_page:
+        follow = _Canvas()
+        follow.fitted(0, 572, PAGE_W, f'Faculty Timetable: {who["name"]} (continued)', 12, True)
+        draw_signoff(follow, LEFT, RIGHT, model['signoff']['heads'], model['signoff']['dean'], table_end=520,
+                     gap=FAC_SIGNOFF_GAP, min_name_y=FAC_SIGNOFF_MIN_NAME_Y)
+        if model['footer']:
+            follow.fitted(0, 5, PAGE_W, model['footer'], 7)
+        extra.append(follow.commands)
+    else:
+        draw_signoff(canvas, LEFT, RIGHT, model['signoff']['heads'], model['signoff']['dean'], table_end=y,
+                     gap=FAC_SIGNOFF_GAP, min_name_y=FAC_SIGNOFF_MIN_NAME_Y)
     return canvas.commands
 
 
@@ -270,7 +289,9 @@ def build_faculty_book(allowed_sections, include_empty=False, version=None, info
         if info is not None:
             info.setdefault('summary', {})[person.pk] = totals(entries, slots_by_template[template])
             info.setdefault('models', {})[person.pk] = model
-        pages.append(_draw_page(model))
+        extra = []
+        pages.append(_draw_page(model, extra))
+        pages.extend(extra)
     return _build_pdf(pages), semester, len(pages)
 
 

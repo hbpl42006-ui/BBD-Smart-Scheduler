@@ -91,14 +91,21 @@ class _Canvas:
         self.text(x + offset, y, value, size, bold)
 
 
-def draw_signoff(canvas, left, right, heads, dean):
-    """Head(s) of the program on the left, the Dean on the right. Nothing in the middle."""
+SIGNOFF_MIN_NAME_Y = 83   # the block's last line stays at least 25 mm above the page edge (title at 71 pt)
+SIGNOFF_GAP = 40          # about 14 mm between the table and the signatures
+SIGNOFF_RESERVE = SIGNOFF_MIN_NAME_Y + 24  # space tables must leave free above the lowest possible block
+
+
+def draw_signoff(canvas, left, right, heads, dean, table_end=None, gap=SIGNOFF_GAP, min_name_y=SIGNOFF_MIN_NAME_Y):
+    """Head(s) of the program on the left, the Dean on the right, just under the table (not pinned to the page
+    bottom). The name and designation always stay together. Nothing in the middle."""
+    name_y = min_name_y if table_end is None else max(min_name_y, table_end - gap)
     for number, person in enumerate(heads):
         x = left + number * 250
-        canvas.fitted(x, 30, 240, person['name'], 10, True, center=False)
-        canvas.fitted(x, 18, 240, person['title'], 10, True, center=False)
-    canvas.fitted(right - 240, 30, 240, dean['name'], 10, True)
-    canvas.fitted(right - 240, 18, 240, dean['title'], 10, True)
+        canvas.fitted(x, name_y, 240, person['name'], 10, True, center=False)
+        canvas.fitted(x, name_y - 12, 240, person['title'], 10, True, center=False)
+    canvas.fitted(right - 240, name_y, 240, dean['name'], 10, True)
+    canvas.fitted(right - 240, name_y - 12, 240, dean['title'], 10, True)
 
 
 def _subject(offering):
@@ -240,7 +247,7 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
 
     columns = [44, 82, 290, 160, table_w - 576]
     positions = [left + sum(columns[:i]) for i in range(len(columns))]
-    signoff_top = 66
+    signoff_top = SIGNOFF_RESERVE
     rows = len(offerings) + 1
     course_h = min(14, (y - 13 - signoff_top) / (rows or 1))
     y -= 13
@@ -267,7 +274,7 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
             canvas.fitted(x, y + course_h / 2 - size * 0.35, width, value, size, center=column < 2)
 
     signoff = section_signoff(section)
-    draw_signoff(canvas, left, right, [signoff['head']], signoff['dean'])
+    draw_signoff(canvas, left, right, [signoff['head']], signoff['dean'], table_end=y)
     if footer:
         canvas.fitted(0, 5, PAGE_W, footer, 7)
     return canvas.commands
