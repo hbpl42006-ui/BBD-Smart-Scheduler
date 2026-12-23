@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { apiClient } from '@/lib/api/client';
 import { me } from '@/lib/api/auth';
 import { listAll } from '@/lib/api/resources';
+import { formatRange, formatTime, localizeTimes } from '@/lib/time';
 
 type Faculty = { id: string; name?: string; initials?: string; employee_code?: string };
 type OwnClass = { schedule_entry: string; weekday: number; day: string; time_slot: { label: string; start_time: string; end_time: string }; course: { code: string; name: string }; section: { id: string; name: string }; room: string | null; delivery_mode: string; period_count: number; original_faculty: string };
@@ -336,7 +337,7 @@ export default function Page() {
         {dateMismatchMessage && <p className="text-sm text-red-700" role="alert">{dateMismatchMessage}</p>}
         {availabilityMessage && <p className={`text-sm ${availabilityState === 'error' ? 'text-red-700' : 'text-slate-600'}`} role={availabilityState === 'error' ? 'alert' : 'status'}>{availabilityMessage}</p>}
         <div className="grid gap-3 md:grid-cols-3">
-          <label className="text-sm">My published class<select className="mt-1 block w-full rounded border p-2" value={myClassId} onChange={event => { setMyClassId(event.target.value); setMyCandidates([]); setMySubstitute(''); }}><option value="">Select your class</option>{myClasses.map(item => <option key={item.schedule_entry} value={item.schedule_entry}>{item.day} {item.time_slot.label} · {item.course.code} · {item.section.name} · {item.delivery_mode === 'ONLINE' ? 'Online' : item.room || 'Room pending'} ({item.period_count} period{item.period_count === 1 ? '' : 's'})</option>)}</select></label>
+          <label className="text-sm">My published class<select className="mt-1 block w-full rounded border p-2" value={myClassId} onChange={event => { setMyClassId(event.target.value); setMyCandidates([]); setMySubstitute(''); }}><option value="">Select your class</option>{myClasses.map(item => <option key={item.schedule_entry} value={item.schedule_entry}>{item.day} {localizeTimes(item.time_slot.label)} · {item.course.code} · {item.section.name} · {item.delivery_mode === 'ONLINE' ? 'Online' : item.room || 'Room pending'} ({item.period_count} period{item.period_count === 1 ? '' : 's'})</option>)}</select></label>
           <label className="text-sm">Replacement date<input type="date" min={new Date().toISOString().slice(0, 10)} className="mt-1 block w-full rounded border p-2" value={myDate} onChange={event => { setMyDate(event.target.value); setMyCandidates([]); setMySubstitute(''); }} /></label>
           <div className="text-sm"><span className="block">Original Faculty</span><p className="mt-1 rounded bg-slate-50 p-2">{myClasses.find(item => item.schedule_entry === myClassId)?.original_faculty || 'Select your class'}</p></div>
         </div>
@@ -356,7 +357,7 @@ export default function Page() {
 
       <Card><CardHeader><CardTitle>Arrangement History</CardTitle></CardHeader><CardContent className="overflow-x-auto">
         <table className="w-full min-w-[1000px] text-sm"><thead><tr className="border-b text-left"><th>Date</th><th>Time</th><th>Course</th><th>Section</th><th>Original Faculty</th><th>Arrangement Faculty</th><th>Status</th><th>Attendance</th><th>Actions</th></tr></thead>
-          <tbody>{rows.map(row => <tr className="border-b" key={row.id}><td>{row.arrangement_date}</td><td>{row.time_slot}</td><td>{row.course_code}</td><td>{row.section}</td><td>{row.absent_faculty}</td><td>{row.substitute_faculty}</td><td>{row.status}</td><td>{row.attendance}</td><td>
+          <tbody>{rows.map(row => <tr className="border-b" key={row.id}><td>{row.arrangement_date}</td><td>{localizeTimes(row.time_slot)}</td><td>{row.course_code}</td><td>{row.section}</td><td>{row.absent_faculty}</td><td>{row.substitute_faculty}</td><td>{row.status}</td><td>{row.attendance}</td><td>
             {coordinator && row.status === 'ASSIGNED' && <><button className="mr-2 rounded border px-2 py-1" onClick={() => void openReassign(row)}>Reassign</button><button className="rounded border px-2 py-1 text-red-700" onClick={() => void cancel(row)}>Cancel</button></>}
             {facultyUser && row.is_arrangement_faculty === true && row.status === 'ASSIGNED' && row.attendance === 'Pending' && (attendanceReady(row, currentDateTime) ? <button className="rounded border px-2 py-1" onClick={() => { setUploadRow(row); setFile(null); }}>Upload Attendance</button> : <div><button type="button" disabled title="Attendance can be uploaded only after the class ends." className="rounded border px-2 py-1 opacity-50">Upload Attendance</button><p className="mt-1 text-xs text-slate-500">{attendanceAvailableLabel(row)}</p></div>)}
             {facultyUser && row.attendance === 'Uploaded' && row.evidence?.id && <Link className="rounded border px-2 py-1 text-blue-700" href={`/faculty-arrangements/attendance/${row.id}/${row.evidence.id}`}>View Attendance</Link>}
@@ -371,7 +372,7 @@ export default function Page() {
       </CardContent></Card></div>}
 
       {uploadRow && <div className="fixed inset-0 grid place-items-center bg-black/40 p-4"><Card className="w-full max-w-lg"><CardHeader><CardTitle>Upload Attendance</CardTitle></CardHeader><CardContent className="space-y-3">
-        <p>Course: {uploadRow.course_code}</p><p>Section: {uploadRow.section}</p><p>Date: {uploadRow.arrangement_date} · {uploadRow.time_slot}</p><input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" onChange={event => setFile(event.target.files?.[0] || null)} />
+        <p>Course: {uploadRow.course_code}</p><p>Section: {uploadRow.section}</p><p>Date: {uploadRow.arrangement_date} · {localizeTimes(uploadRow.time_slot)}</p><input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" onChange={event => setFile(event.target.files?.[0] || null)} />
         <div className="flex justify-end gap-2"><button className="rounded border px-3 py-2" onClick={() => setUploadRow(null)}>Close</button><button disabled={!file || uploading} className="rounded bg-slate-900 px-3 py-2 text-white" onClick={() => void upload()}>{uploading ? 'Uploading...' : 'Upload'}</button></div>
       </CardContent></Card></div>}
     </main>

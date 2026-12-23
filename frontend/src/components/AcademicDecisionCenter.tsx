@@ -4,6 +4,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {Card, CardContent, CardHeader, CardTitle} from '@/components/ui/card';
 import {Button} from '@/components/ui/button';
 import {apiClient} from '@/lib/api/client';
+import { formatRange, formatTime, localizeTimes } from '@/lib/time';
 
 type Tab = 'lib' | 'academic' | 'mapping' | 'faculty' | 'capacity';
 type Evidence = Record<string, unknown>;
@@ -26,7 +27,7 @@ function Row({tab,row}:{tab:Tab;row:Evidence}){
     tab==='faculty' ? getText(row.faculty) : getText(row.section);
   return <article className="rounded border p-3" data-testid={`decision-${tab}-row`}>
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-medium">{title}</h4><span className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-950">{severity}</span></div>
-    {tab==='lib'&&<p className="mt-1 text-sm">{getText(row.day)} {getText(row.start_time)} · room {getText(row.room)} · {getText(row.entry_type)} block {getText(row.block_length)} · {row.locked?'Locked':'Unlocked'} · entry {getText(row.entry_id)}. Source: {Array.isArray(row.lib_source_cells)?row.lib_source_cells.join(', '):'—'}</p>}
+    {tab==='lib'&&<p className="mt-1 text-sm">{getText(row.day)} {formatTime(getText(row.start_time))} · room {getText(row.room)} · {getText(row.entry_type)} block {getText(row.block_length)} · {row.locked?'Locked':'Unlocked'} · entry {getText(row.entry_id)}. Source: {Array.isArray(row.lib_source_cells)?row.lib_source_cells.join(', '):'—'}</p>}
     {tab==='academic'&&<p className="mt-1 text-sm">Global {getText(row.database_periods)} → source {getText(row.official_source_periods)} periods; {list(row.entry_review).length} existing entries, {getText(row.locked_v5_periods)} locked periods. Offering {getText(row.offering_id)}. Approval: {getText(row.approval_status)}.</p>}
     {tab==='mapping'&&<p className="mt-1 text-sm">Candidate UUID {getText((row.candidate_section as Evidence | undefined)?.uuid)} · source LIB: {getText(row.source_cell ?? row.lib_cells)} · approval {getText(row.approval_status)}.</p>}
     {tab==='faculty'&&<p className="mt-1 text-sm">Employee {getText(row.employee_code)} · {getText(row.remaining_required_hours)} h remaining / {getText(row.available_capacity_hours)} h available; conditional deficit {Number(row.conditional_deficit_minutes ?? 0)/60} h. No automatic override.</p>}

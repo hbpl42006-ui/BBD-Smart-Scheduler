@@ -17,6 +17,7 @@ from scheduling.services.audit import record
 from scheduling.services.temporary_schedules import cached_base_entries, dates, plan_impact, resolved_objects, slots
 from scheduling.temporary_views import PUBLISHERS, _can_manage
 from scheduling.timetable_book import PAGE_H, PAGE_W, _Canvas, _build_pdf, build_timetable_book
+from common.timefmt import fmt_time
 
 SHIFTS = {'MORNING': (time(10, 0), '10:00 AM - 01:00 PM', 'Morning'),
           'EVENING': (time(14, 0), '02:00 PM - 05:00 PM', 'Evening')}
@@ -76,7 +77,7 @@ def _problems(plan):
             course = entry.course_offering.course
             day = date.fromisoformat(item['date'])
             text = (f'{who}: room {room} is used by {entry.section.name} ({course.short_code or course.code}) '
-                    f'on {day:%A} from {entry.start_slot.start_time:%H:%M}.')
+                    f'on {day:%A} from {fmt_time(entry.start_slot.start_time)}.')
             errors.setdefault(text, text)
             continue
         text = f"{who} {room}: {item['message']}".strip()

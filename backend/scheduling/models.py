@@ -135,3 +135,29 @@ class WorkloadRebalancePlan(models.Model):
     applied_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='applied_workload_rebalance_plans')
     rolled_back_by=models.ForeignKey(User,null=True,blank=True,on_delete=models.PROTECT,related_name='rolled_back_workload_rebalance_plans')
     created_at=models.DateTimeField(auto_now_add=True); approved_at=models.DateTimeField(null=True,blank=True); applied_at=models.DateTimeField(null=True,blank=True); rolled_back_at=models.DateTimeField(null=True,blank=True)
+
+
+class FacultyTimetableMail(models.Model):
+    """One row per (timetable version, faculty): did that faculty get their own timetable PDF by email."""
+    class Status(models.TextChoices):
+        PENDING = 'pending'
+        SENT = 'sent'
+        FAILED = 'failed'
+        SKIPPED = 'skipped'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(TimetableVersion, on_delete=models.CASCADE, related_name='faculty_mails')
+    faculty = models.ForeignKey(Faculty, null=True, on_delete=models.SET_NULL, related_name='timetable_mails')
+    faculty_name = models.CharField(max_length=255, blank=True, default='')
+    email = models.CharField(max_length=254, blank=True, default='')
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    reason = models.CharField(max_length=255, blank=True, default='')
+    error = models.TextField(blank=True, default='')
+    attempts = models.PositiveSmallIntegerField(default=0)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['version', 'faculty'], name='one_timetable_mail_per_faculty_version')]
+        ordering = ['faculty_name']

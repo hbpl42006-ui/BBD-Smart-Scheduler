@@ -13,6 +13,7 @@ from academics.models import CourseOffering, Section, Semester
 from accounts.models import Role
 from common.models import TimeSlot
 from scheduling.models import ScheduleEntry, TimetableSourceReservation, TimetableVersion
+from common.timefmt import fmt_time, short_range
 from scheduling.signoff import section_signoff
 from scheduling.section_timetables import _coordinator, _managed_sections, _valid_manager_scope
 
@@ -174,9 +175,7 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
     canvas.fitted(grid_left, top - 19, day_w, 'Day', 7.5, True)
     for slot, x, width in zip(slots, xs, widths):
         canvas.rect(x, top - head_h, width, head_h, YELLOW)
-        hours = [(slot.start_time.hour - 1) % 12 + 1, (slot.end_time.hour - 1) % 12 + 1]
-        label = f'{hours[0]:02d} to {hours[1]:02d}' if hours[0] == 9 else f'{hours[0]} to {hours[1]}'
-        canvas.fitted(x, top - 14, width, label, 8.5, True)
+        canvas.fitted(x, top - 14, width, short_range(slot.start_time, slot.end_time), 8.5, True)
 
     index_by_slot = {slot.pk: index for index, slot in enumerate(slots)}
     cells = defaultdict(list)
@@ -364,7 +363,7 @@ def build_timetable_book(sections, version=None, trainings=None, info=None):
     labels = [version_label(item) for item in versions.values()]
     if info is not None:
         info['labels'] = labels
-    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {timezone.localtime():%d %b %Y %H:%M}"
+    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {timezone.localtime():%d %b %Y} {fmt_time(timezone.localtime().time())}"
 
     sections = list(sections.filter(semester=semester).select_related(
         'program__department__institution', 'semester__session', 'coordinator',

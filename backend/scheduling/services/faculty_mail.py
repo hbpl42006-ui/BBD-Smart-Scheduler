@@ -6,71 +6,19 @@ from collections import defaultdict
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives, get_connection, send_mail
 from django.db import transaction
-from django.utils.html import escape
 
 from faculty.models import Faculty
+from scheduling.services import timetable_mail
 from scheduling.models import ScheduleEntry
+from common.timefmt import fmt_time
 
 logger = logging.getLogger(__name__)
 DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-HEADINGS = ['Day', 'Time', 'Section', 'Course', 'Room']
 
 
 def configured():
     """SMTP needs a host; other backends (console, file, tests) do not."""
     return bool(settings.EMAIL_HOST) or 'smtp' not in settings.EMAIL_BACKEND
-
-
-def _rows_by_faculty(version):
-    rows = defaultdict(list)
-    query = ScheduleEntry.objects.filter(version=version).select_related(
-        'section', 'room', 'start_slot', 'course_offering__course').prefetch_related(
-        'faculty_assignments', 'start_slot__template__slots')
-    for entry in query:
-        order = entry.start_slot.order
-        window = [s for s in entry.start_slot.template.slots.all()
-                  if order <= s.order < order + entry.block_length]
-        end = max((s.end_time for s in window), default=entry.start_slot.end_time)
-        room = entry.room.code if entry.room else ('Online' if entry.delivery_mode == 'ONLINE' else '-')
-        course = entry.course_offering.course
-        row = (entry.weekday, entry.start_slot.start_time, [
-            DAY_NAMES[entry.weekday], f'{entry.start_slot.start_time:%H:%M}-{end:%H:%M}',
-            entry.section.name, f'{course.code} {course.name}', room])
-        for link in entry.faculty_assignments.all():
-            rows[link.faculty_id].append(row)
-    return rows
-
-
-def build_messages(version, faculty_ids=None):
-    """Return (one message per active faculty, names of those without an email address).
-
-    `faculty_ids` limits it to those faculty; None means everyone."""
-    rows = _rows_by_faculty(version)
-    messages, missing = [], []
-    people = Faculty.objects.filter(active=True).order_by('name')
-    if faculty_ids is not None:
-        people = people.filter(pk__in=list(faculty_ids))
-    for person in people:
-        if not person.email:
-            missing.append(person.name)
-            continue
-        classes = [cells for _, _, cells in sorted(rows.get(person.pk, []), key=lambda r: (r[0], r[1], r[2]))]
-        semester = version.timetable.semester
-        intro = (f'Dear {person.name}, the {semester.name} {semester.session.name} timetable '
-                 f'(version {version.version_no}) has been published. ')
-        intro += ('Your weekly classes are below.' if classes else
-                  'No class is assigned to you in it. If that is wrong, please contact the timetable coordinator.')
-        text = intro + '\\n\\n' + '\\n'.join(' | '.join(cells) for cells in classes)
-        cell = 'style="border:1px solid #999;padding:4px 8px"'
-        head = ''.join(f'<th {cell}>{h}</th>' for h in HEADINGS)
-        body = ''.join('<tr>' + ''.join(f'<td {cell}>{escape(v)}</td>' for v in cells) + '</tr>' for cells in classes)
-        table = f'<table style="border-collapse:collapse"><tr>{head}</tr>{body}</table>' if classes else ''
-        html = f'<p>{escape(intro)}</p>{table}'
-        message = EmailMultiAlternatives('Your timetable has been published', text,
-                                         settings.DEFAULT_FROM_EMAIL, [person.email])
-        message.attach_alternative(html, 'text/html')
-        messages.append(message)
-    return messages, missing
 
 
 def _deliver(messages, report_to=None, missing=()):
@@ -106,22 +54,35 @@ def automatic():
     return getattr(settings, 'FACULTY_PUBLISH_EMAIL', False) and configured()
 
 
-def queue(version, user, faculty_ids=None):
-    """Email all (or the chosen) faculty after the publishing transaction commits; return how many."""
-    messages, missing = build_messages(version, faculty_ids)
-    transaction.on_commit(lambda: _start(messages, user.email, missing))
-    return len(messages)
+def queue(version, user, faculty_ids=None, include_empty=False):
+    """After the publish commits, email each chosen faculty their own timetable PDF; return how many mails.
+
+    The work itself is in timetable_mail. A mail problem is only logged: it never fails the publish."""
+    try:
+        count = len(timetable_mail.plan(version, faculty_ids, include_empty)[0])
+    except Exception:
+        logger.exception('Could not plan the timetable emails for version %s', version.pk)
+        return 0
+
+    def run():
+        try:
+            if timetable_mail.prepare(version, faculty_ids, include_empty):
+                timetable_mail.start(version.pk)
+        except Exception:
+            logger.exception('Could not start the timetable emails for version %s', version.pk)
+    transaction.on_commit(run)
+    return count
 
 
-def send_test(version, address):
-    """Send one real faculty mail to `address` only, and report SMTP errors."""
-    messages, _ = build_messages(version)
-    if not messages:
+def send_test(version, address, faculty=None):
+    """One faculty member's real mail and PDF, delivered to `address` only. False when nobody has classes."""
+    if faculty is None:
+        with_classes = ScheduleEntry.objects.filter(version=version).exclude(entry_type='LIBRARY').values_list(
+            'faculty_assignments__faculty_id', flat=True)
+        faculty = Faculty.objects.filter(active=True, pk__in=list(with_classes)).order_by('name').first()
+    if faculty is None:
         return False
-    message = messages[0]
-    message.subject = f'[TEST, meant for {message.to[0]}] {message.subject}'
-    message.to = [address]
-    message.send()
+    timetable_mail.send_test(version, faculty, address)
     return True
 
 
@@ -139,7 +100,7 @@ def _suspended_classes(plan):
         mine = range(entry.start_slot.order, entry.start_slot.order + entry.block_length)
         if any(set(mine) & set(window) for window in hours[(entry.section_id, entry.weekday)]):
             line = (entry.weekday, entry.start_slot.start_time, f'{DAY_NAMES[entry.weekday]} '
-                    f'{entry.start_slot.start_time:%H:%M} {entry.section.name} {entry.course_offering.course.name}')
+                    f'{fmt_time(entry.start_slot.start_time)} {entry.section.name} {entry.course_offering.course.name}')
             for link in entry.faculty_assignments.all():
                 found[link.faculty_id].add(line)
     return found
@@ -147,7 +108,7 @@ def _suspended_classes(plan):
 
 def queue_training(plan, user):
     """Email all faculty about a published training after commit; return how many."""
-    timings = {10: '10:00-13:00', 14: '14:00-17:00'}
+    timings = {10: '10:00 AM - 1:00 PM', 14: '2:00 PM - 5:00 PM'}
     rows = sorted({(b.start_slot.start_time.hour, b.section.name, b.room.code if b.room_id else '-')
                    for b in plan.blocks.select_related('section', 'room', 'start_slot')})
     schedule = '\\n'.join(f'{section} | {timings.get(hour, hour)} | Room {room}' for hour, section, room in rows)

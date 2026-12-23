@@ -38,9 +38,9 @@ def book(temporary_data, monkeypatch):
     seen = []
     real = faculty_book._draw_page
 
-    def spy(faculty, department, semester, slots_, entries, footer=''):
-        commands = real(faculty, department, semester, slots_, entries, footer)
-        seen.append((faculty.name, [c for c in commands if 'Total weekly hours' in c]))
+    def spy(model):
+        commands = real(model)
+        seen.append((model['faculty']['name'], [c for c in commands if 'Total weekly hours' in c]))
         return commands
 
     monkeypatch.setattr(faculty_book, '_draw_page', spy)

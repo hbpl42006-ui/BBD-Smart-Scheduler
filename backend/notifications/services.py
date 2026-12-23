@@ -4,6 +4,7 @@ from django.template.defaultfilters import escape
 from django.utils import timezone
 from .models import Notification,NotificationDelivery,NotificationPreference
 import json,re,urllib.request,urllib.error
+from common.timefmt import localize
 
 def sanitize_provider_error(value):
     text=str(value or '')
@@ -76,14 +77,14 @@ def notify_arrangement_event(arrangement, event, actor=None, old_substitute=None
     from faculty.arrangement_views import faculty_name
     entry=arrangement.schedule_entry
     date=arrangement.arrangement_date.strftime('%d %b %Y')
-    details=(f'Date: {date}\nDay: {entry.get_weekday_display()}\nTime: {entry.start_slot.label}\n'
+    details=(f'Date: {date}\nDay: {entry.get_weekday_display()}\nTime: {localize(entry.start_slot.label)}\n'
              f'Course: {entry.course_offering.course.code}\nCourse Name: {entry.course_offering.course.name}\n'
              f'Section: {entry.section}\nRoom: {entry.room.code if entry.room else "—"}\n'
              f'Original Faculty: {faculty_name(arrangement.absent_faculty)}')
     if event=='ASSIGNED':
         title='New Arrangement Class Assigned'; message=f'You have been assigned an arrangement class.\n\n{details}\n\nAfter completing the arranged class, upload the attendance sheet (JPG/PNG/WEBP/PDF) from My Arrangements.'; recipients=[arrangement.substitute_faculty.user] if arrangement.substitute_faculty.user_id else []
     elif event=='REASSIGNED':
-        title='Arrangement Class Reassigned'; message=f'The arrangement class scheduled for {date}, {entry.start_slot.label}, {entry.course_offering.course.code} / {entry.section} has been reassigned and is no longer assigned to you.\n\n{details}'; recipients=[old_substitute.user] if old_substitute and old_substitute.user_id else []
+        title='Arrangement Class Reassigned'; message=f'The arrangement class scheduled for {date}, {localize(entry.start_slot.label)}, {entry.course_offering.course.code} / {entry.section} has been reassigned and is no longer assigned to you.\n\n{details}'; recipients=[old_substitute.user] if old_substitute and old_substitute.user_id else []
     elif event=='CANCELLED':
         title='Arrangement Class Cancelled'; message=f'Your arrangement class has been cancelled.\n\n{details}'; recipients=[arrangement.substitute_faculty.user] if arrangement.substitute_faculty.user_id else []
     else: return []
@@ -113,7 +114,7 @@ def notify_arrangement_attendance_after_commit(arrangement, evidence, actor=None
         date=item.arrangement_date.strftime('%d %b %Y')
         title=f'Attendance uploaded for {entry.course_offering.course.code} - {entry.section}'
         message=(f'{faculty_name(item.substitute_faculty)} uploaded attendance for your class on '
-                 f'{date}, {entry.start_slot.label}.\nCourse: {entry.course_offering.course.code} - '
+                 f'{date}, {localize(entry.start_slot.label)}.\nCourse: {entry.course_offering.course.code} - '
                  f'{entry.course_offering.course.name}\nSection: {entry.section}\n'
                  f'File: {uploaded.original_filename}')
         recipient=User.objects.filter(pk=original_user.pk,is_active=True).first()

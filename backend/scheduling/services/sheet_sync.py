@@ -26,6 +26,7 @@ from scheduling.models import (ScheduleEntry, ScheduleEntryFaculty, TemporarySch
 from scheduling.services import faculty_mail
 from scheduling.services.audit import record
 from scheduling.training_schedules import room_key
+from common.timefmt import fmt_time
 
 MAX_BYTES = 20 * 1024 * 1024
 SOURCE = 'google-sheet'
@@ -190,7 +191,7 @@ def clash_report(version, cells=None):
             'type': kind, 'name': name, 'day': DAY_NAMES[weekday],
             'classes': [{'section': e.section.name, 'cell': cells.get(e.pk, ''),
                          'subject': f'{e.course_offering.course.code} {e.course_offering.course.name}',
-                         'time': f'{e.start_slot.start_time:%H:%M}',
+                         'time': fmt_time(e.start_slot.start_time),
                          'faculty_source': 'Google Sheet' if cells else 'database'} for e in rows]})
     return list(found.values())
 
@@ -474,12 +475,12 @@ def sync(user):
             'external_trainers': [{'name': name, 'classes': count} for name, count in sorted(external.items())],
             'unmatched_faculty': [{'name': name, 'classes': len(cells_), 'cells': cells_[:3], 'suggestion': people.suggest(name)}
                                   for name, cells_ in sorted(unmatched.items())],
-            'faculty_to_email': len(faculty_mail.build_messages(draft)[0]), 'email_configured': faculty_mail.configured(),
+            'faculty_to_email': len(faculty_mail.timetable_mail.plan(draft)[0]), 'email_configured': faculty_mail.configured(),
             'email_by_default': bool(faculty_mail.automatic()),
             'can_publish': not problems and not clashes}
 
 
-def publish(version_id, user, email_faculty=False, faculty_ids=None):
+def publish(version_id, user, email_faculty=False, faculty_ids=None, include_empty=False):
     """Make a clean sheet-sync draft the live timetable."""
     with transaction.atomic():
         draft = TimetableVersion.objects.select_for_update().select_related('timetable').filter(pk=version_id).first()
@@ -513,17 +514,18 @@ def publish(version_id, user, email_faculty=False, faculty_ids=None):
                entity_type='TimetableVersion', entity_id=draft.pk)
         emailing = 0
         if email_faculty:
-            emailing = faculty_mail.queue(draft, user, faculty_ids)
+            emailing = faculty_mail.queue(draft, user, faculty_ids, include_empty)
     return {'version_no': draft.version_no, 'emailing': emailing}
 
 
-def test_email(version_id, user):
+def test_email(version_id, user, faculty_id=None):
     version = TimetableVersion.objects.select_related('timetable__semester__session').filter(pk=version_id).first()
     if not version or not faculty_mail.configured():
         raise SheetSyncError('Email is not set up, or the draft no longer exists.')
     try:
-        if not faculty_mail.send_test(version, user.email):
-            raise SheetSyncError('No faculty has classes and an email address in this draft.')
+        person = Faculty.objects.filter(pk=faculty_id).first() if faculty_id else None
+        if not faculty_mail.send_test(version, user.email, person):
+            raise SheetSyncError('No faculty has classes in this draft.')
     except OSError as error:
         raise SheetSyncError(f'The email could not be sent: {error}') from error
     return {'sent_to': user.email}

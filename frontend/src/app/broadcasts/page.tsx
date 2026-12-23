@@ -11,6 +11,7 @@ import {
   listBroadcasts, previewBroadcast, retryFailedBroadcast, sendBroadcast,
 } from '@/lib/api/broadcasts';
 import { me } from '@/lib/api/auth';
+import { IndividualTimetableMail } from '@/components/IndividualTimetableMail';
 
 const TRIAL_TEMPLATE = {
   subject: 'Important: Timetable shared earlier was a software trial, not final',
@@ -88,6 +89,7 @@ export default function BroadcastsPage() {
     <AdminLayout>
       <Header title="Send Mail to Faculty" />
       <div className="mx-auto w-full max-w-5xl space-y-6 p-4 sm:p-8">
+        <IndividualTimetableMail />
         {options?.test_mode && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Test mode: every mail goes only to the test address, not to faculty.</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
 

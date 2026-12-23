@@ -5,6 +5,7 @@ import axios from 'axios';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { Header } from '@/components/layout/Header';
 import { apiClient } from '@/lib/api/client';
+import { formatTime, localizeTimes } from '@/lib/time';
 
 type Item = {
   id: string; name: string; title: string; code: string; label: string; is_break: boolean;
@@ -27,10 +28,7 @@ const eventTypes = ['TRAINING','WORKSHOP','PLACEMENT','SEMINAR','GUEST_LECTURE',
 const weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday'];
 const emptyPattern = (): PatternDraft => ({id: `${Date.now()}-${Math.random()}`, mode: 'weekday', weekdays: [0,1,2,3,4], specificDate: '', startSlot: '', endSlot: '', override: true});
   const rows = (data: unknown): Item[] => Array.isArray(data) ? data as Item[] : data && typeof data === 'object' && 'results' in data && Array.isArray(data.results) ? data.results as Item[] : [];
-const clockLabel = (value: string) => {
-  const [h, m] = value.split(':').map(Number);
-  return `${String(h % 12 || 12).padStart(2, '0')}:${String(m || 0).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
-};
+const clockLabel = (value: string) => formatTime(value);
 
 export default function TemporarySchedulesPage() {
   const [versions,setVersions]=useState<Item[]>([]),[programs,setPrograms]=useState<Item[]>([]),[sections,setSections]=useState<Item[]>([]);
@@ -69,7 +67,7 @@ export default function TemporarySchedulesPage() {
     if(first<0||block.block_length<1)return 'Invalid slot range';
     const window=slots.slice(first,first+block.block_length);
     if(window.length!==block.block_length||window.some(s=>s.is_break)||window.some((s,i)=>i>0&&window[i-1].end_time!==s.start_time))return 'Invalid slot range';
-    return `${clockLabel(window[0].start_time)}–${clockLabel(window[window.length-1].end_time)}`;
+    return `${clockLabel(window[0].start_time)} - ${clockLabel(window[window.length-1].end_time)}`;
   };
   const filteredIds=useMemo(()=>filteredSections.map(s=>String(s.id)),[filteredSections]);
   const grouped=useMemo(()=>filteredSections.reduce<Record<string,Item[]>>((acc,s)=>{const key=`${s.program_name||'Program'} · Year ${s.year}`;(acc[key]??=[]).push(s);return acc},{}),[filteredSections]);
@@ -81,7 +79,7 @@ export default function TemporarySchedulesPage() {
     const first=slots.findIndex(s=>String(s.id)===p.startSlot),last=slots.findIndex(s=>String(s.id)===p.endSlot);
     if(first<0||last<first)return 'End time must be after start time.';
     const window=slots.slice(first,last+1),breakSlot=window.find(s=>s.is_break);
-    if(breakSlot)return `Selected range crosses ${breakSlot.label} (break). Split the pattern around this break.`;
+    if(breakSlot)return `Selected range crosses ${localizeTimes(breakSlot.label)} (break). Split the pattern around this break.`;
     if(window.some((s,i)=>i>0&&window[i-1].end_time!==s.start_time))return 'Selected range crosses a gap in the timetable.';
     return '';
   };
@@ -172,7 +170,7 @@ export default function TemporarySchedulesPage() {
     {plan&&<section className="grid gap-4 rounded-xl border bg-white p-5 md:grid-cols-3"><h2 className="md:col-span-3 font-semibold">Draft pattern editor · Resources · Override</h2>
       <label className="text-sm">Pattern<select className="mt-1 block w-full rounded border p-2" value={patternMode} onChange={e=>setPatternMode(e.target.value as 'date'|'weekday')}><option value="weekday">Recurring weekday</option><option value="date">Specific date</option></select></label>
       {patternMode==='date'?<label className="text-sm">Specific date<input type="date" className="mt-1 block w-full rounded border p-2" value={specificDate} min={start} max={end} onChange={e=>setSpecificDate(e.target.value)}/></label>:<label className="text-sm">Weekday<select className="mt-1 block w-full rounded border p-2" value={weekday} onChange={e=>setWeekday(Number(e.target.value))}>{weekdays.map((x,i)=><option key={x} value={i}>{x}</option>)}</select></label>}
-      <label className="text-sm">Start slot<select className="mt-1 block w-full rounded border p-2" value={slot} onChange={e=>setSlot(e.target.value)}><option value="">Choose slot</option>{slots.filter(x=>!x.is_break).map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+      <label className="text-sm">Start slot<select className="mt-1 block w-full rounded border p-2" value={slot} onChange={e=>setSlot(e.target.value)}><option value="">Choose slot</option>{slots.filter(x=>!x.is_break).map(x=><option key={x.id} value={x.id}>{localizeTimes(x.label)}</option>)}</select></label>
       <label className="text-sm">Block length<input type="number" min="1" value={length} className="mt-1 block w-full rounded border p-2" onChange={e=>setLength(Number(e.target.value))}/></label>
       <label className="text-sm">Room<input aria-label="Search rooms" className="mt-1 block w-full rounded border p-2" placeholder="Search room, type, building, or floor" value={roomSearch} onChange={e=>setRoomSearch(e.target.value)}/><select className="mt-1 block w-full rounded border p-2" value={room} onChange={e=>setRoom(e.target.value)} disabled={roomsLoading||roomLoadError}><option value="">{roomsLoading?'Loading rooms...':roomLoadError?'Unable to load rooms.':'No room / assign later'}</option>{rooms.filter(x=>x.id===room||filteredRooms.some(option=>option.id===x.id)).map(x=><option key={x.id} value={x.id}>{x.code} — {x.building}{x.floor?` · Floor ${x.floor}`:''} — {x.room_type_label} — {x.capacity} seats</option>)}</select>{roomLoadError&&<span className="text-sm text-red-700">Unable to load rooms.</span>}</label>
       <label className="text-sm">Delivery<select className="mt-1 block w-full rounded border p-2" value={delivery} onChange={e=>setDelivery(e.target.value)}><option>OFFLINE</option><option>ONLINE</option></select></label>

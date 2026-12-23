@@ -52,6 +52,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'common.middleware.NoIndexMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -179,6 +180,14 @@ FACULTY_PUBLISH_EMAIL = os.environ.get('FACULTY_PUBLISH_EMAIL', 'False') == 'Tru
 BROADCAST_SUBJECT_PREFIX = os.environ.get('BROADCAST_SUBJECT_PREFIX', '[BBD Scheduler]')
 BROADCAST_MAIL_INTERVAL = float(os.environ.get('BROADCAST_MAIL_INTERVAL', '1'))
 BROADCAST_TEST_ADDRESS = os.environ.get('BROADCAST_TEST_ADDRESS', '').strip()
+
+# Individual timetable PDFs by email. When EMAIL_TEST_RECIPIENT (or BROADCAST_TEST_ADDRESS) is set, every such mail goes only
+# to that address and the subject names the real faculty, so the whole flow can be tried without reaching anyone.
+EMAIL_TEST_RECIPIENT = os.environ.get('EMAIL_TEST_RECIPIENT', '').strip() or BROADCAST_TEST_ADDRESS
+TIMETABLE_MAIL_PER_MINUTE = int(os.environ.get('TIMETABLE_MAIL_PER_MINUTE', '20'))   # sending speed, to keep the mail provider happy
+TIMETABLE_MAIL_RETRIES = int(os.environ.get('TIMETABLE_MAIL_RETRIES', '3'))
+TIMETABLE_MAIL_RETRY_DELAY = float(os.environ.get('TIMETABLE_MAIL_RETRY_DELAY', '5'))  # seconds, doubled each retry
+TIMETABLE_MAIL_INLINE = False   # tests set True to send in the same thread
 
 # Industry trainers who are not Faculty records. A sheet name of the short name, or "<name> (Industry Trainer)",
 # is kept as an external trainer: shown on the timetable, but no workload, clash check or email.

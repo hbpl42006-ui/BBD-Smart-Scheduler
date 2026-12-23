@@ -82,3 +82,21 @@ urlpatterns += [path('api/training-schedules/',TrainingSchedules.as_view()),path
 from scheduling.sheet_views import ApplyOfferingFaculty, PublishSheetDraft, SyncSheet, TestSheetEmail
 urlpatterns += [path('api/timetable/sync-sheet/',SyncSheet.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/publish/',PublishSheetDraft.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/test-email/',TestSheetEmail.as_view()),path('api/timetable/sync-sheet/<uuid:version_id>/apply-offering-faculty/',ApplyOfferingFaculty.as_view())]
 urlpatterns += [path('', include('broadcasts.urls'))]
+
+from scheduling import timetable_mail_views as _tmv
+urlpatterns += [
+    path('api/timetable-mail/options/', _tmv.TimetableMailOptions.as_view()),
+    path('api/timetable-mail/preview/', _tmv.TimetableMailPreview.as_view()),
+    path('api/timetable-mail/send/', _tmv.TimetableMailSend.as_view()),
+    path('api/timetable-mail/test/', _tmv.TimetableMailTest.as_view()),
+    path('api/timetable-mail/status/', _tmv.TimetableMailStatus.as_view()),
+    path('api/timetable-mail/retry-failed/', _tmv.TimetableMailRetryFailed.as_view()),
+]
+
+from scheduling.faculty_page_views import FacultyTimetablePage, FacultyTimetablePdf
+urlpatterns += [
+    path('api/faculty-timetable-page/me/', FacultyTimetablePage.as_view()),
+    path('api/faculty-timetable-page/me/pdf/', FacultyTimetablePdf.as_view()),
+    path('api/faculty-timetable-page/<uuid:faculty_id>/', FacultyTimetablePage.as_view()),
+    path('api/faculty-timetable-page/<uuid:faculty_id>/pdf/', FacultyTimetablePdf.as_view()),
+]

@@ -27,12 +27,12 @@ class PublishSheetDraft(_SuperAdminView):
     def post(self, request, version_id):
         chosen = request.data.get('faculty_ids')  # a list limits the mail to those faculty; missing means everyone
         ids = [str(item) for item in chosen] if isinstance(chosen, list) else None
-        return self.run(request, lambda: publish(version_id, request.user, request.data.get('email_faculty') is True, ids))
+        return self.run(request, lambda: publish(version_id, request.user, request.data.get('email_faculty') is True, ids, request.data.get('include_empty') is True))
 
 
 class TestSheetEmail(_SuperAdminView):
     def post(self, request, version_id):
-        return self.run(request, lambda: test_email(version_id, request.user))
+        return self.run(request, lambda: test_email(version_id, request.user, request.data.get('faculty_id')))
 
 
 class ApplyOfferingFaculty(_SuperAdminView):

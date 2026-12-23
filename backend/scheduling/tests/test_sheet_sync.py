@@ -139,7 +139,8 @@ def test_faculty_email_only_when_asked(data, mailoutbox, monkeypatch, django_cap
     with django_capture_on_commit_callbacks(execute=True):
         response = data['client'].post(f"{URL}{body['version_id']}/publish/", {'email_faculty': True}, format='json')
     assert response.data['emailing'] == 1
-    assert mailoutbox[1].to == ['trainer@test.local'] and 'CS-1A' in mailoutbox[1].body
+    assert mailoutbox[1].to == ['trainer@test.local'] and len(mailoutbox[1].attachments) == 1  # his own timetable PDF
+    assert mailoutbox[1].subject.startswith('Your Timetable: ')
 
 
 @pytest.mark.django_db
@@ -161,10 +162,10 @@ def test_every_faculty_is_mailed_and_publisher_gets_a_report(data, mailoutbox, s
     settings.FACULTY_PUBLISH_EMAIL = True
     assert faculty_mail.automatic()
     with django_capture_on_commit_callbacks(execute=True):
-        assert faculty_mail.queue(data['version'], data['admin']) == 1
-    note, report = mailoutbox
-    assert note.to == ['free@test.local'] and 'No class is assigned' in note.body
-    assert report.to == [data['admin'].email] and 'Trainer One' in report.body
+        assert faculty_mail.queue(data['version'], data['admin']) == 0
+    assert mailoutbox == []  # Free Person has no classes: skipped (and logged) unless "include faculty with no classes" is chosen
+    from scheduling.models import FacultyTimetableMail
+    assert FacultyTimetableMail.objects.get(faculty__name='Free Person').reason == 'No classes allotted'
 
 
 @pytest.mark.django_db
@@ -184,7 +185,7 @@ def test_publish_mails_only_the_chosen_faculty(data, mailoutbox, monkeypatch, dj
     assert mailoutbox == []
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = data['client'].post(url(body), {'email_faculty': True, 'faculty_ids': [str(other.pk)]}, format='json')
+        response = data['client'].post(url(body), {'email_faculty': True, 'faculty_ids': [str(other.pk)], 'include_empty': True}, format='json')
     assert response.status_code == 200 and response.data['emailing'] == 1
     assert mailoutbox[0].to == ['free@test.local']
     assert all('trainer@test.local' not in m.to for m in mailoutbox)  # the trainer was not picked
@@ -193,8 +194,8 @@ def test_publish_mails_only_the_chosen_faculty(data, mailoutbox, monkeypatch, dj
     body = data['client'].post(URL).data
     with django_capture_on_commit_callbacks(execute=True):
         response = data['client'].post(url(body), {'email_faculty': True}, format='json')  # no list = everyone
-    assert response.data['emailing'] == 2
-    assert {m.to[0] for m in mailoutbox} >= {'trainer@test.local', 'free@test.local'}
+    assert response.data['emailing'] == 1  # Free Person has no classes, so by default gets no mail
+    assert {m.to[0] for m in mailoutbox} == {'trainer@test.local'}
 
 
 def two_sections(data, stale_name='Trainer One', sheet_name='Other Person'):
@@ -303,8 +304,8 @@ def test_external_trainer_is_shown_but_has_no_workload_clash_or_email(data):
     entry = ScheduleEntry.objects.get(version_id=body['version_id'], section__name='CS-1B')
     assert entry.faculty_assignments.count() == 0 and entry.external_trainer == 'IBM Industry Trainer'
     assert ScheduleEntrySerializer(entry).data['external_trainer_name'] == 'IBM Industry Trainer'  # shown on the cell
-    messages, _ = faculty_mail.build_messages(TimetableVersion.objects.get(pk=body['version_id']))
-    assert all('IBM' not in m.body and 'IBM' not in ' '.join(m.to) for m in messages)  # no email, no Faculty record
+    to_send, skipped = faculty_mail.timetable_mail.plan(TimetableVersion.objects.get(pk=body['version_id']))
+    assert all('IBM' not in p.name for p, _, _ in to_send) and all('IBM' not in s['faculty'].name for s in skipped)  # no email, no Faculty record
     from faculty.models import Faculty
     assert not Faculty.objects.filter(name__icontains='IBM').exists()
 
