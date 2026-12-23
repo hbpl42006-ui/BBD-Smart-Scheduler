@@ -396,3 +396,7 @@
   .workload-summary > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workload-table th:first-child { position: sticky; left: 0; z-index: 1; width: 80px; background: #fff; }
 }
+
+.signature-footer.signature-footer-two { grid-template-columns: 1fr 1fr; font-weight: 700; }
+.signature-footer.signature-footer-two div:first-child { text-align: left; }
+.signature-footer.signature-footer-two div:last-child { text-align: right; }

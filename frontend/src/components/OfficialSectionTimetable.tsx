@@ -26,6 +26,7 @@ type OfficialSection = {
   semester: { name: string; number?: number; type?: string };
   session: { name: string };
   coordinator: { name: string; mobile: string };
+  signoff?: { head: { name: string; title: string }; dean: { name: string; title: string } };
 };
 
 export type OfficialTimetableData = { section: OfficialSection; version: { id: string; status: string; version_no: number } | null; time_slots: OfficialSlot[]; entries: OfficialEntry[] };
@@ -119,6 +120,6 @@ export function OfficialSectionTimetable({ data }: { data: OfficialTimetableData
       </tr>)}</tbody>
     </table>
     <p className="official-legend">No Room No. = ONLINE &nbsp; | &nbsp; Room No. shown = OFFLINE / Physical Class</p>
-    <footer className="signature-footer"><div>____________________________<br/>Head / HOD<br/>{section.department.name}</div><div>____________________________<br/>Coordinator - Academic Activities</div><div>____________________________<br/>Dean<br/>School of Engineering</div></footer>
+    <footer className="signature-footer signature-footer-two"><div>{section.signoff?.head.name}<br/>{section.signoff?.head.title}</div><div>{section.signoff?.dean.name}<br/>{section.signoff?.dean.title}</div></footer>
   </article>;
 }

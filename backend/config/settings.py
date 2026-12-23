@@ -184,3 +184,13 @@ BROADCAST_TEST_ADDRESS = os.environ.get('BROADCAST_TEST_ADDRESS', '').strip()
 # is kept as an external trainer: shown on the timetable, but no workload, clash check or email.
 # Edit this list to add or rename one.
 EXTERNAL_TRAINERS = {'IBM': 'IBM Industry Trainer', 'HCL': 'HCL Industry Trainer'}
+
+# Signatures under the printed timetables (section and faculty PDFs, and the on-screen section page).
+# Edit names or titles here. First year sections use the same Head as their program for now.
+TIMETABLE_SIGNOFF = {
+    'heads': {
+        'CSE': {'name': 'Dr. Harsh Dev', 'title': 'Head-B.Tech (CSE)'},
+        'CSE-AI': {'name': 'Dr. Radhey Shyam', 'title': 'Head-B.Tech (CSE-AI)'},
+    },
+    'dean': {'name': 'Prof. (Dr.) Praveen Kumar Shukla', 'title': 'Dean (School of Engineering)'},
+}

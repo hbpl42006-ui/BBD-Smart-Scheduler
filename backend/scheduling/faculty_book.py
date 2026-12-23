@@ -15,8 +15,9 @@ from faculty.workload import slot_duration_minutes
 from scheduling.models import ScheduleEntry, TimetableVersion
 from django.utils import timezone
 
+from scheduling.signoff import all_heads, dean, heads_for_sections
 from scheduling.timetable_book import (DAYS, GREY, PAGE_W, YELLOW, _Canvas, _allowed_sections, _build_pdf, _subject,
-                                       pdf_response, resolve_version, version_label)
+                                       draw_signoff, pdf_response, resolve_version, version_label)
 
 TITLES = {'dr', 'mr', 'ms', 'mrs', 'prof', 'miss'}
 LEFT, RIGHT, TOP = 18, 824, 470
@@ -143,7 +144,7 @@ def _draw_page(faculty, department, semester, slots, entries, footer=''):
     columns = [70, 300, 60, 60, table_w - 490]
     positions = [LEFT + sum(columns[:i]) for i in range(len(columns))]
     y = bar - 4
-    row_h = min(13, (y - 40) / (len(table) + 1))
+    row_h = min(13, (y - 52) / (len(table) + 1))  # the signatures sit below y=52
     for x0, width, title in zip(positions, columns, ['Code', 'Course Name', 'Type', 'Hours', 'Sections']):
         canvas.rect(x0, y - row_h, width, row_h, YELLOW)
         canvas.fitted(x0, y - row_h + 3, width, title, 8, True)
@@ -157,6 +158,9 @@ def _draw_page(faculty, department, semester, slots, entries, footer=''):
             canvas.fitted(x0, y + row_h / 2 - size * 0.35, width, value, size, center=number in (0, 2, 3))
     if not table:
         canvas.text(LEFT + 6, y - 14, 'No classes allotted', 11, True)
+    # Head of each program this faculty teaches in (both when they teach in CSE and CSE-AI), and the Dean.
+    heads = heads_for_sections({e.section.pk: e.section for e in entries}.values()) if entries else all_heads()
+    draw_signoff(canvas, LEFT, RIGHT, heads, dean())
     if footer:
         canvas.fitted(0, 5, PAGE_W, footer, 7)
     return canvas.commands
@@ -184,7 +188,7 @@ def build_faculty_book(allowed_sections, include_empty=False, version=None, info
 
     by_faculty = defaultdict(list)
     for entry in ScheduleEntry.objects.filter(version__in=versions).exclude(entry_type='LIBRARY').select_related(
-            'course_offering__course', 'room', 'start_slot', 'section').prefetch_related('faculty_assignments'):
+            'course_offering__course', 'room', 'start_slot', 'section__program').prefetch_related('faculty_assignments'):
         for link in entry.faculty_assignments.all():  # a class with no faculty is simply on no page
             by_faculty[link.faculty_id].append(entry)
 

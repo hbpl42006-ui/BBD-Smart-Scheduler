@@ -100,10 +100,14 @@ def test_coordinator_update_and_pdf_endpoint_enforce_scope(section_scope_data):
     assert pdf['Content-Type'] == 'application/pdf'
     assert pdf.content.startswith(b'%PDF-1.4')
     assert pdf['Content-Disposition'].endswith('BBDU_CS-1A_Odd-Semester_2026-27_Timetable.pdf"')
-    assert b'Class Coordinator: Dr. Coordinator' in pdf.content
-    assert b'Mobile No.: +91 9876543210' in pdf.content
-    assert b'L/P/HD/516' in pdf.content, pdf.content.decode('cp1252', errors='replace')
-    assert b'OFFICIAL FIXED' not in pdf.content
+    import re
+    import zlib
+    drawn = b' '.join(zlib.decompress(m) for m in re.findall(rb'stream\n(.*?)\nendstream', pdf.content, re.S))  # the book PDF is compressed
+    assert b'Class Coordinator: Dr. Coordinator' in drawn
+    assert b'Mobile No.: +91 9876543210' in drawn
+    assert b'Dean \\(School of Engineering\\)' in drawn and b'Academic Activities' not in drawn
+    assert b'L/P/HD/516' in drawn, drawn.decode('cp1252', errors='replace')
+    assert b'OFFICIAL FIXED' not in drawn
     selected_draft = client.get(f"/api/sections/{data['section'].pk}/timetable/?version={data['draft'].pk}")
     assert selected_draft.status_code == 200
     assert selected_draft.data['version']['id'] == str(data['draft'].pk)

@@ -12,6 +12,7 @@ from academics.models import Section
 from common.models import TimeSlot
 from scheduling.models import ScheduleEntry, TimetableVersion
 from scheduling.serializers import ScheduleEntrySerializer
+from scheduling.signoff import section_signoff
 
 
 MANAGER_ROLE = Role.HOD_OR_DEAN_APPROVER
@@ -124,6 +125,7 @@ def _detail_data(section, version_id=None):
             'semester': {'id': str(section.semester_id), 'name': section.semester.name,
                          'type': section.semester.type, 'number': section.semester.number},
             'coordinator': _coordinator(section),
+            'signoff': section_signoff(section),
         },
         'version': _version_payload(selected) if selected else None,
         'versions': [_version_payload(version) for version in versions],
@@ -404,9 +406,11 @@ def _draw_official_pdf(payload):
     legend_y = max(42, y - 12)
     text(left, legend_y, 'No Room No. = ONLINE  |  Room No. shown = OFFLINE / Physical Class', 7)
     footer_y = max(17, legend_y - 26)
-    text(left + 10, footer_y, 'Head / HOD - Department', 7)
-    text(width / 2 - 65, footer_y, 'Coordinator - Academic Activities', 7)
-    text(right - 120, footer_y, 'Dean - School of Engineering', 7)
+    signoff = payload['section']['signoff']
+    text(left + 10, footer_y + 8, signoff['head']['name'], 8, True)
+    text(left + 10, footer_y, signoff['head']['title'], 8, True)
+    text(right - 170, footer_y + 8, signoff['dean']['name'], 8, True)
+    text(right - 170, footer_y, signoff['dean']['title'], 8, True)
 
     stream = '\n'.join(commands).encode('cp1252', 'replace')
     objects = [
@@ -581,7 +585,11 @@ class SectionTimetablePdf(APIView):
             return Response({'detail': 'The selected timetable version is not available for this section.'}, status=404)
         if payload['version'] is None:
             return Response({'detail': 'No published timetable is available for this section.'}, status=404)
-        content = _draw_official_pdf(payload)
+        # The same drawing as "Download All Timetables", so one section looks exactly like its page in the book.
+        from scheduling.timetable_book import build_timetable_book
+        chosen = TimetableVersion.objects.select_related('timetable').get(pk=payload['version']['id'])
+        built = build_timetable_book(Section.objects.filter(pk=section.pk), version=chosen)
+        content = built[0] if built else _draw_official_pdf(payload)
         section_part = slugify(section.name).upper()
         semester_part = slugify(section.semester.name).title()
         session_part = slugify(section.semester.session.name)

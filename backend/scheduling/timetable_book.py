@@ -13,6 +13,7 @@ from academics.models import CourseOffering, Section, Semester
 from accounts.models import Role
 from common.models import TimeSlot
 from scheduling.models import ScheduleEntry, TimetableSourceReservation, TimetableVersion
+from scheduling.signoff import section_signoff
 from scheduling.section_timetables import _coordinator, _managed_sections, _valid_manager_scope
 
 PAGE_W, PAGE_H = 842, 595
@@ -36,6 +37,10 @@ _BOLD = [250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 
     220, 394, 520]
 
 
+GRID_SIZE = 11     # timetable grid cells, like the sheet
+TABLE_SIZE = 10    # course table under the grid
+
+
 def _width(value, size, bold):
     table = _BOLD if bold else _REGULAR
     return sum(table[ord(c) - 32] if 32 <= ord(c) <= 126 else 500 for c in value) * size / 1000
@@ -55,6 +60,26 @@ class _Canvas:
         matrix = f'0 1 -1 0 {x:.2f} {y:.2f}' if rotate else f'1 0 0 1 {x:.2f} {y:.2f}'
         self.commands.append(f"0 0 0 rg BT /{'F2' if bold else 'F1'} {size:.2f} Tf {matrix} Tm ({value}) Tj ET")
 
+    def cell_text(self, x, y, w, h, labels, size=None):
+        """Grid cell text at GRID_SIZE. A label too wide for the cell breaks at a '/' onto a second
+        line instead of shrinking. Only a cell that cannot fit even then is shrunk."""
+        size = size or GRID_SIZE
+        lines = []
+        for label in labels:
+            if _width(label, size, False) <= w - 4 or '/' not in label:
+                lines.append(label)
+                continue
+            parts = label.split('/')
+            options = [('/'.join(parts[:i]) + '/', '/'.join(parts[i:])) for i in range(1, len(parts))]
+            lines.extend(min(options, key=lambda pair: max(_width(pair[0], size, False), _width(pair[1], size, False))))
+        pitch = size * 1.1
+        if len(lines) * pitch > h - 2:
+            size = (h - 2) / (len(lines) * 1.1)
+            pitch = size * 1.1
+        top = y + h / 2 + (len(lines) - 1) * pitch / 2 - size * 0.35
+        for number, line in enumerate(lines):
+            self.fitted(x, top - number * pitch, w, line, size)
+
     def fitted(self, x, y, w, value, size=8, bold=False, center=True):
         """Draw inside width w, shrinking the font instead of cutting text off."""
         value = str(value or '')
@@ -63,6 +88,16 @@ class _Canvas:
             size *= (w - 4) / needed
         offset = (w - _width(value, size, bold)) / 2 if center else 3
         self.text(x + offset, y, value, size, bold)
+
+
+def draw_signoff(canvas, left, right, heads, dean):
+    """Head(s) of the program on the left, the Dean on the right. Nothing in the middle."""
+    for number, person in enumerate(heads):
+        x = left + number * 250
+        canvas.fitted(x, 30, 240, person['name'], 10, True, center=False)
+        canvas.fitted(x, 18, 240, person['title'], 10, True, center=False)
+    canvas.fitted(right - 240, 30, 240, dean['name'], 10, True)
+    canvas.fitted(right - 240, 18, 240, dean['title'], 10, True)
 
 
 def _subject(offering):
@@ -178,9 +213,7 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
             covered_until = index + span
             width = sum(widths[index:index + span])
             canvas.rect(x, y, width, row_h)
-            for line, (label, _) in enumerate(items):
-                baseline = y + row_h / 2 - 3 + (len(items) - 1) * 4.5 - line * 9
-                canvas.fitted(x, baseline, width, label, 8.5)
+            canvas.cell_text(x, y, width, row_h, [label for label, _ in items])
 
     for days, first, length, lines in trainings:
         runs = []
@@ -214,7 +247,7 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
     y -= 13
     for x, width, title in zip(positions, columns, ['Credit', 'Codes', 'Course Name', 'Meta Data', 'Faculty Name']):
         canvas.rect(x, y, width, 13, YELLOW)
-        canvas.fitted(x, y + 4, width, title, 8, True)
+        canvas.fitted(x, y + 3.5, width, title, TABLE_SIZE, True)
 
     table_rows = []
     for offering in offerings:
@@ -227,18 +260,15 @@ def _draw_page(section, slots, entries, reservations, offerings, trainings=(), f
                            f'{prefix}/{_subject(offering)}/{initials}',
                            ', '.join([f.name for f in faculty] + external)])
     table_rows.append(['', '', 'Library', 'LIB', ''])
-    size = min(8, course_h * 0.62)
+    size = min(TABLE_SIZE, course_h * 0.72)
     for row in table_rows:
         y -= course_h
         for column, (x, width, value) in enumerate(zip(positions, columns, row)):
             canvas.rect(x, y, width, course_h)
             canvas.fitted(x, y + course_h / 2 - size * 0.35, width, value, size, center=column < 2)
 
-    signatories = section.signatories or {}
-    for key, x in (('head', left), ('academic', left + table_w / 2 - 110), ('dean', right - 220)):
-        person = signatories.get(key) or {}
-        canvas.fitted(x, 30, 220, person.get('name', ''), 9.5, True)
-        canvas.fitted(x, 18, 220, person.get('title', ''), 9, True)
+    signoff = section_signoff(section)
+    draw_signoff(canvas, left, right, [signoff['head']], signoff['dean'])
     if footer:
         canvas.fitted(0, 5, PAGE_W, footer, 7)
     return canvas.commands
