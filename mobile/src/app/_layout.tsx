@@ -1,20 +1,46 @@
 import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, useFonts } from '@expo-google-fonts/inter';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import NetInfo from '@react-native-community/netinfo';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { LockScreen } from '@/components/LockScreen';
+import { readPrefs } from '@/lib/prefs';
 import { isNetworkError } from '@/lib/client';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
 
 void SplashScreen.preventAutoHideAsync();
 
+// Queries pause while offline and refetch as soon as the phone is back online.
+onlineManager.setEventListener(setOnline => NetInfo.addEventListener(state => setOnline(state.isConnected !== false)));
+
+const RELOCK_AFTER_MS = 60_000;
+
 function Gate() {
-  const { status, user } = useAuth();
+  const { status, user, signOut } = useAuth();
+  const [locked, setLocked] = useState(false);
+  const leftAt = useRef<number | null>(null);
+  const unlock = useCallback(() => setLocked(false), []); // stable, so the lock screen asks only once
+  const lockedSignOut = useCallback(() => { setLocked(false); void signOut(); }, [signOut]);
+
+  // Optional app lock: on start, and when the app comes back after a minute in the background.
+  useEffect(() => {
+    if (status !== 'signedIn') return;
+    readPrefs().then(prefs => setLocked(prefs.biometricLock));
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'background') leftAt.current = Date.now();
+      if (state === 'active' && leftAt.current && Date.now() - leftAt.current > RELOCK_AFTER_MS) {
+        readPrefs().then(prefs => setLocked(prefs.biometricLock));
+      }
+    });
+    return () => sub.remove();
+  }, [status]);
   const { colors, dark } = useTheme();
   const router = useRouter();
   const segments = useSegments();
@@ -32,6 +58,11 @@ function Gate() {
     <>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
+      {locked && status === 'signedIn' && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
+          <LockScreen onUnlock={unlock} onSignOut={lockedSignOut} />
+        </View>
+      )}
     </>
   );
 }

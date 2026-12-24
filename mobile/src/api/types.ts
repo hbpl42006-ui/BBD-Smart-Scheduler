@@ -11,7 +11,7 @@ export type Page = {
   totals: { total: string; theory: string; practical: string; free_days: string[] };
   subjects: Subject[]; has_classes: boolean; version: string;
 };
-export type PageResponse = { page: Page; version: { id: string; version_no: number; status: string; label: string; is_live: boolean } };
+export type PageResponse = { page: Page; version: { id: string; version_no: number; status: string; label: string; is_live: boolean; published_at?: string | null } };
 
 export type When = { time: string; start: string; end: string; room: string };
 export type TemporaryChange = {

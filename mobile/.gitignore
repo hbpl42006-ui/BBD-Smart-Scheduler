@@ -41,3 +41,12 @@ example
 # generated native folders
 /ios
 /android
+
+# Secrets and signing keys (never commit)
+google-services.json
+GoogleService-Info.plist
+*.keystore
+service-account*.json
+.env
+.env.*
+!.env.example

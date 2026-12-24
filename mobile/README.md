@@ -57,6 +57,47 @@ npx expo start --dev-client          # Metro; the debug app loads the JavaScript
 5. `adb reverse tcp:8081 tcp:8081` (Metro), then `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` and `npx expo start --dev-client`.
 6. Open "BBD Smart Scheduler" on the phone.
 
+## Build an installable APK (no Metro needed)
+
+The release APK has the JavaScript inside, so it runs on its own. `EXPO_PUBLIC_API_URL` is baked in at build time.
+
+```bash
+npx expo prebuild --platform android --clean --no-install   # after an SDK or app.config.ts change
+printf 'sdk.dir=F\\:/android_sdk\n' > android/local.properties
+cd android
+# local test build (http to the PC on the same Wi-Fi):
+APP_VARIANT=development EXPO_PUBLIC_API_URL=http://<PC IPv4>:8000/api ./gradlew assembleRelease -x lint -PreactNativeArchitectures=x86_64,arm64-v8a
+# production preview build (HTTPS only, real server):
+EXPO_PUBLIC_API_URL=https://api.bbdsmartscheduler.elyqon.online/api ./gradlew assembleRelease -x lint -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+```
+
+The APK is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key: fine for testing,
+not for the Play Store (that needs `eas build --profile production`, see `eas.json`).
+
+Notes for this PC: 8 GB RAM, so build only the CPUs you need (`x86_64` for the emulator, `arm64-v8a` for phones);
+React Native 0.88 needs platform `android-37.0` and build tools `37.0.0` in `F:\android_sdk`. If a C++ step fails with
+"ninja: failed recompaction: Permission denied", delete that library's `android/.cxx` folder and build again.
+
+## Install on a phone or tablet
+
+- USB: `adb install -r android/app/build/outputs/apk/release/app-release.apk`
+- Without USB: copy the APK to the phone (WhatsApp to yourself, Drive or cable), open it, allow "Install unknown apps" for that app once.
+- Updating keeps the login; uninstalling removes it.
+
+## What to test
+
+| Check | How |
+|---|---|
+| Login and errors | wrong password, airplane mode, a non faculty account ("This app is for faculty") |
+| First login | an account with a temporary password must show "Set a new password" |
+| Home | next class chip (neutral, amber within 15 min, "Now"), today at a glance, tomorrow, this week strip opens Week on that day |
+| Week | opens on today (Monday at the weekend), swipe days, tap a class for details; tablet: grid with the detail panel |
+| Workload | hours and courses match the web Faculty Workload report for the same faculty |
+| PDF | Download opens the share sheet; the file is the same as the web one |
+| Offline | turn on airplane mode and reopen: saved timetable with "Last updated ..., offline"; turn it off: refreshes by itself |
+| Dark mode | Profile, Appearance, Dark |
+| Tablet | rail on the left, Week grid and detail side by side in landscape, detail under the grid in portrait |
+
 ## Checks
 
 ```bash
