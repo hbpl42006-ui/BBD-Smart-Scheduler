@@ -49,7 +49,7 @@ export default function WorkloadScreen() {
                   <Text style={{ flex: 1 }}>Free day</Text>
                   {page.totals.free_days.length ? page.totals.free_days.map(day => (
                     <View key={day} style={{ backgroundColor: colors.free, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 }}><Text variant="caption">{day}</Text></View>
-                  )) : <Text variant="bodyStrong">None</Text>}
+                  )) : <Text variant="bodyStrong">No free day this week</Text>}
                 </View>
               </View>
             </Card>
@@ -57,7 +57,7 @@ export default function WorkloadScreen() {
             <View style={{ gap: 12 }}>
               <Text variant="heading">Courses</Text>
               {page.subjects.length === 0 && <Card><Text tone="muted">No classes allotted in the published timetable.</Text></Card>}
-              {page.subjects.map(subject => (
+              {[...page.subjects].sort((a, b) => Number(a.kind === 'Practical') - Number(b.kind === 'Practical')).map(subject => ( // Theory first, then Practical
                 <Card key={`${subject.code}-${subject.kind}`} style={{ gap: 8, padding: 16 }}>
                   <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
                     <View style={{ flex: 1, gap: 2 }}>

@@ -94,16 +94,20 @@ export default function ProfileScreen() {
         </Section>
 
         <Section icon={<BellRing size={18} color={colors.primary} />} title="Class reminders">
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Text style={{ flex: 1 }}>Remind me before each class</Text>
-            <Switch accessibilityLabel="Class reminders" value={prefs.remindersEnabled} onValueChange={value => update({ remindersEnabled: value })}
-              trackColor={{ true: colors.primary, false: colors.border }} thumbColor={colors.card} />
+          {/* Not active yet: real reminders arrive with the reminder milestone, so the controls are shown but disabled. */}
+          <View style={{ position: 'absolute', top: 16, right: 16, backgroundColor: colors.soonBg, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 }}>
+            <Text variant="caption" style={{ color: colors.soon }}>Coming soon</Text>
           </View>
-          {prefs.remindersEnabled && (
-            <Segments<Prefs['reminderMinutes']> label="Minutes before the class" value={prefs.reminderMinutes} onChange={value => update({ reminderMinutes: value })}
+          <View style={{ opacity: 0.45, gap: 16 }} pointerEvents="none" accessibilityState={{ disabled: true }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Text style={{ flex: 1 }}>Remind me before each class</Text>
+              <Switch accessibilityLabel="Class reminders, coming soon" disabled value={prefs.remindersEnabled}
+                trackColor={{ true: colors.primary, false: colors.border }} thumbColor={colors.card} />
+            </View>
+            <Segments<Prefs['reminderMinutes']> label="Minutes before the class" value={prefs.reminderMinutes} onChange={() => undefined}
               options={[5, 10, 15, 30].map(m => ({ value: m as Prefs['reminderMinutes'], label: `${m} min` }))} />
-          )}
-          <Text variant="caption" tone="muted">Saved on this phone. Reminder alerts are switched on in a coming update.</Text>
+          </View>
+          <Text variant="caption" tone="muted">Class reminder alerts are coming in a later update.</Text>
         </Section>
 
         {biometricAvailable && (

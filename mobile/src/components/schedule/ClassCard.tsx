@@ -11,12 +11,12 @@ import { RoomTag, TypeChip } from './TypeChip';
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 /** One class in a day list. Finished classes fade, the current one is outlined, cancelled ones are struck through. */
-export function ClassCard({ item, status, onPress, showTimeColumn = true }: { item: ClassItem; status?: ClassStatus; onPress?: () => void; showTimeColumn?: boolean }) {
+export function ClassCard({ item, status, onPress, showTimeColumn = true, tag }: { item: ClassItem; status?: ClassStatus; onPress?: () => void; showTimeColumn?: boolean; tag?: string }) {
   const { colors, dark } = useTheme();
   const scale = useSharedValue(1);
   const animated = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
   const current = status === 'current' && !item.cancelledBy;
-  const label = `${item.subject}, ${item.type}, ${formatRange(item.start, item.end)}, ${item.sections.join(' and ')}, ${roomLabel(item)}${item.cancelledBy ? `, replaced by ${item.cancelledBy}` : ''}${current ? ', happening now' : ''}`;
+  const label = `${item.subject}, ${item.type}, ${formatRange(item.start, item.end)}, ${item.sections.join(' and ')}, ${roomLabel(item)}${item.cancelledBy ? `, replaced by ${item.cancelledBy}` : ''}${current ? ', happening now' : tag ? `, ${tag}` : ''}`;
   return (
     <View style={{ flexDirection: 'row', gap: 12, opacity: status === 'done' || item.cancelledBy ? 0.55 : 1 }}>
       {showTimeColumn && (
@@ -32,7 +32,8 @@ export function ClassCard({ item, status, onPress, showTimeColumn = true }: { it
           borderWidth: current ? 2 : 1, borderColor: current ? colors.primary : colors.border }, shadow(dark)]}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
           <Text variant="bodyStrong" style={{ flex: 1, textDecorationLine: item.cancelledBy ? 'line-through' : 'none' }} numberOfLines={2}>{item.subject}</Text>
-          {current && <View style={{ backgroundColor: colors.accent, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, alignSelf: 'flex-start' }}><Text variant="caption" tone="onPrimary">Now</Text></View>}
+          {current ? <View style={{ backgroundColor: colors.accent, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, alignSelf: 'flex-start' }}><Text variant="caption" tone="onPrimary">Now</Text></View>
+            : !!tag && <View style={{ backgroundColor: colors.theoryBg, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, alignSelf: 'flex-start' }}><Text variant="caption" style={{ color: colors.theory }}>{tag}</Text></View>}
         </View>
         {!showTimeColumn && <Text variant="small" tone="muted" style={{ fontVariant: ['tabular-nums'] }}>{formatRange(item.start, item.end)}{item.span > 1 ? ` (${item.span} periods)` : ''}</Text>}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 4 }}>

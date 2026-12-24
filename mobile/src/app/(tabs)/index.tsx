@@ -1,12 +1,13 @@
-import { CalendarCheck, CalendarDays, Clock, Download, RefreshCw, Sun, Users, Wifi, WifiOff, X } from 'lucide-react-native';
+import { CalendarCheck, CalendarDays, Clock, RefreshCw, Sun, Users, Wifi, WifiOff, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, View } from 'react-native';
+import { Pressable, RefreshControl, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useMyPage, useMyTemporary } from '@/api/hooks';
 import { ClassCard } from '@/components/schedule/ClassCard';
 import { ClassDetailSheet } from '@/components/schedule/ClassDetailSheet';
 import { Avatar } from '@/components/Avatar';
+import { PdfIconButton } from '@/components/PdfIconButton';
 import { HeroBackground } from '@/components/schedule/HeroBackground';
 import { RoomTag, TypeChip } from '@/components/schedule/TypeChip';
 import { Screen } from '@/components/Screen';
@@ -18,7 +19,7 @@ import { useNow } from '@/hooks/useNow';
 import { useOnline } from '@/hooks/useOnline';
 import { useVersionBanner } from '@/hooks/useVersionBanner';
 import { describeError } from '@/lib/client';
-import { downloadMyPdf, pdfFileName } from '@/lib/pdf';
+import { pdfFileName } from '@/lib/pdf';
 import {
   applyTemporary, classesForDay, classStatus, dayIndexOf, dayStats, greeting, isoDate, minutesNow, nextChip, nextClass, nextWorkingDay, type ClassItem,
 } from '@/lib/schedule';
@@ -53,8 +54,6 @@ export default function HomeScreen() {
   const banner = useVersionBanner(pageQuery.data?.version);
   const [selected, setSelected] = useState<ClassItem | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [pdfBusy, setPdfBusy] = useState(false);
-  const [pdfError, setPdfError] = useState('');
 
   const page = pageQuery.data?.page;
   const plans = tempQuery.data?.plans;
@@ -62,6 +61,7 @@ export default function HomeScreen() {
   const minutes = minutesNow(now);
   const classes = page && dayIndex !== null ? applyTemporary(classesForDay(page, dayIndex), plans, isoDate(now), dayIndex) : [];
   const next = nextClass(classes, minutes);
+  const onlyOneLeft = classes.filter(item => !item.cancelledBy && classStatus(item, minutes) !== 'done').length === 1;
   const free = page && dayIndex !== null ? page.rows[dayIndex]?.free : false;
   const stats = dayStats(classes);
   const tomorrow = nextWorkingDay(now);
@@ -78,13 +78,6 @@ export default function HomeScreen() {
     await Promise.all([pageQuery.refetch(), tempQuery.refetch()]);
     setRefreshing(false);
   }
-  async function pdf() {
-    if (!pageQuery.data) return;
-    setPdfBusy(true); setPdfError('');
-    try { await downloadMyPdf(pdfFileName(pageQuery.data.page.faculty.name, pageQuery.data.version.label)); }
-    catch (e) { setPdfError(e instanceof Error ? e.message : 'Download failed.'); }
-    finally { setPdfBusy(false); }
-  }
 
   return (
     <Screen edges={['top']} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} colors={[colors.primary]} />}>
@@ -96,14 +89,8 @@ export default function HomeScreen() {
             {page ? <Text variant="title" numberOfLines={2}>{page.faculty.name}</Text> : <Skeleton width="70%" height={32} />}
             <Text tone="muted">{now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</Text>
           </View>
-          {page && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Download my timetable PDF" onPress={pdf} disabled={pdfBusy} hitSlop={4}
-              style={{ width: 44, height: 44, marginLeft: 8, borderRadius: radius.button, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' }}>
-              {pdfBusy ? <ActivityIndicator color={colors.primary} /> : <Download size={20} color={colors.primary} />}
-            </Pressable>
-          )}
+          {pageQuery.data && <PdfIconButton fileName={pdfFileName(pageQuery.data.page.faculty.name, pageQuery.data.version.label)} />}
         </View>
-        {!!pdfError && <Text variant="small" tone="danger" accessibilityRole="alert">{pdfError}</Text>}
 
         {(pageQuery.fromCache || !online) && pageQuery.savedAt && (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', backgroundColor: colors.free, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 }}>
@@ -178,18 +165,22 @@ export default function HomeScreen() {
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Stat label="Classes" value={String(stats.count)} />
                 <Stat label="Hours" value={stats.hours} />
-                <Stat label={dayIndex === null ? 'Today' : free ? 'Today' : 'Next'} value={dayIndex === null ? 'Weekend' : free ? 'Free day' : next ? formatTime(next.start) : 'Done'} />
+                <Stat label="This week" value={`${page.totals.total} h`} />
               </View>
             </View>
 
             {classes.length > 0 && (
               <View style={{ gap: 12 }}>
                 <Text variant="heading">Today</Text>
-                {classes.map((item, index) => (
-                  <Animated.View key={item.key} entering={FadeInDown.delay(50 * index).duration(320)}>
-                    <ClassCard item={item} status={classStatus(item, minutes)} onPress={() => setSelected(item)} />
-                  </Animated.View>
-                ))}
+                {classes.map((item, index) => {
+                  const isNext = next?.key === item.key;
+                  return (
+                    // The class already in the Next class card is tagged, and shown lighter when it is the only one left.
+                    <Animated.View key={item.key} entering={FadeInDown.delay(50 * index).duration(320)} style={{ opacity: isNext && onlyOneLeft ? 0.6 : 1 }}>
+                      <ClassCard item={item} status={classStatus(item, minutes)} onPress={() => setSelected(item)} tag={isNext ? 'Up next' : undefined} />
+                    </Animated.View>
+                  );
+                })}
               </View>
             )}
 

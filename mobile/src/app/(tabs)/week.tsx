@@ -5,7 +5,7 @@ import { useCallback, useRef, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMyPage } from '@/api/hooks';
-import { PdfButton } from '@/components/PdfButton';
+import { PdfIconButton } from '@/components/PdfIconButton';
 import { pdfFileName } from '@/lib/pdf';
 import { ClassCard } from '@/components/schedule/ClassCard';
 import { ClassDetails, ClassDetailSheet } from '@/components/schedule/ClassDetailSheet';
@@ -54,10 +54,12 @@ export default function WeekScreen() {
   }
 
   const header = (
-    <View style={{ paddingHorizontal: 20, paddingTop: 16, gap: 4 }}>
-      <Text variant="title">Week</Text>
-      {page && <Text tone="muted">{page.totals.total} hours a week{page.totals.free_days.length ? `, free on ${page.totals.free_days.join(', ')}` : ''}</Text>}
-      {query.data && <View style={{ marginTop: 8 }}><PdfButton fileName={pdfFileName(query.data.page.faculty.name, query.data.version.label)} title="Download my timetable (PDF)" /></View>}
+    <View style={{ paddingHorizontal: 20, paddingTop: 16, flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text variant="title">Week</Text>
+        {page && <Text tone="muted">{page.totals.total} hours a week{page.totals.free_days.length ? `, free on ${page.totals.free_days.join(', ')}` : ''}</Text>}
+      </View>
+      {query.data && <PdfIconButton fileName={pdfFileName(query.data.page.faculty.name, query.data.version.label)} />}
     </View>
   );
 
