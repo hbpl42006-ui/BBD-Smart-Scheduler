@@ -93,10 +93,11 @@ urlpatterns += [
     path('api/timetable-mail/retry-failed/', _tmv.TimetableMailRetryFailed.as_view()),
 ]
 
-from scheduling.faculty_page_views import FacultyTimetablePage, FacultyTimetablePdf
+from scheduling.faculty_page_views import FacultyTemporaryChanges, FacultyTimetablePage, FacultyTimetablePdf
 urlpatterns += [
     path('api/faculty-timetable-page/me/', FacultyTimetablePage.as_view()),
     path('api/faculty-timetable-page/me/pdf/', FacultyTimetablePdf.as_view()),
+    path('api/faculty-timetable-page/me/temporary/', FacultyTemporaryChanges.as_view()),
     path('api/faculty-timetable-page/<uuid:faculty_id>/', FacultyTimetablePage.as_view()),
     path('api/faculty-timetable-page/<uuid:faculty_id>/pdf/', FacultyTimetablePdf.as_view()),
 ]

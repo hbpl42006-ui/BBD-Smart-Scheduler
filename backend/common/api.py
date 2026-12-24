@@ -1,3 +1,4 @@
+import re
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -53,6 +54,9 @@ class LoginSerializer(TokenObtainPairSerializer):
         data = super().validate(attrs); data['user'] = UserSerializer(self.user).data; return data
 class LoginView(TokenObtainPairView):
     permission_classes = [AllowAny]; serializer_class = LoginSerializer
+
+MOBILE_NUMBER = re.compile(r'^(\+?91)?[6-9]\d{9}$')  # Indian mobile number, sometimes typed into the employee code column
+
 
 class BaseViewSet(viewsets.ModelViewSet):
     permission_classes = [RolePermission]
@@ -141,6 +145,22 @@ class FacultyViewSet(BaseViewSet):
     serializer_class=FacultySerializer
     filterset_fields=('department',)
     search_fields=('user__first_name','user__last_name','user__email','employee_code','initials')
+    @action(detail=False, methods=['get'], url_path='options', pagination_class=None)
+    def options(self, request):
+        """Every active faculty member in one unpaginated list, for pickers (the list endpoint pages by 10).
+        Same permission as GET /faculty/, but only id, name, employee code and department: no email, no login.
+        An "employee code" that is really a 10 digit mobile number is not sent (privacy)."""
+        rows = Faculty.objects.filter(active=True).select_related('user', 'department')
+        if request.query_params.get('department'):
+            rows = rows.filter(department_id=request.query_params['department'])
+        def display(person):
+            return person.name or (f'{person.user.first_name} {person.user.last_name}'.strip() if person.user_id else '') or person.initials or '-'
+        def code(value):
+            value = (value or '').strip()
+            return None if not value or MOBILE_NUMBER.match(value.replace(' ', '')) else value
+        options = [{'id': str(p.pk), 'name': display(p), 'employee_code': code(p.employee_code), 'initials': p.initials or '',
+                    'department': str(p.department_id), 'department_name': p.department.name} for p in rows]
+        return Response(sorted(options, key=lambda item: (item['name'].casefold(), item['id'])))
     export_title='Faculty'; export_sheet='Faculty'
     export_columns=(('Faculty Name',lambda x:x.name or (f'{x.user.first_name} {x.user.last_name}'.strip() if x.user_id else '') or x.initials or x.employee_code or ''),('Employee Code',lambda x:x.employee_code or ''),('Initials',lambda x:x.initials),('Department',lambda x:x.department.name),('Email',lambda x:x.email or (x.user.email if x.user_id else '')),('Login/User Linked',lambda x:'Yes' if x.user_id else 'No'),('Max Daily Periods',lambda x:x.max_daily_periods),('Max Weekly Periods',lambda x:x.max_weekly_periods),('Active',lambda x:'Yes' if x.active else 'No'))
     def get_queryset(self):

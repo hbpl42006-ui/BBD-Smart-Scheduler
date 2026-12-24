@@ -125,7 +125,8 @@ def build_page_model(faculty, department, semester, slots, entries, footer='', v
                      f'Faculty Timetable, {semester.name} Academic Session: {semester.session.name}'],
         'faculty': {'id': str(faculty.pk), 'name': faculty.name or '-', 'employee_code': faculty.employee_code or '-', 'department': department.name},
         'slots': [{'id': str(slot.pk), 'is_break': slot.is_break, 'short': short_range(slot.start_time, slot.end_time),
-                   'full': fmt_range(slot.start_time, slot.end_time)} for slot in slots],
+                   'full': fmt_range(slot.start_time, slot.end_time),
+                   'start': slot.start_time.strftime('%H:%M'), 'end': slot.end_time.strftime('%H:%M')} for slot in slots],  # 24h, for apps that count down
         'rows': rows,
         'totals': {'total': _hours(theory + practical), 'theory': _hours(theory), 'practical': _hours(practical),
                    'free_days': [label for day, label in enumerate(DAYS) if day not in busy_days]},

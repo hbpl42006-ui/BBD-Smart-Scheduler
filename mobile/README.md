@@ -1,56 +1,64 @@
-# Welcome to your Expo app 👋
+# BBD Smart Scheduler, faculty app (Android)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Expo SDK 57, Expo Router, TypeScript. Only for faculty: own timetable, PDF, workload. Uses the existing Django API (see `API_NOTES.md`).
 
-## Get started
+## Keep everything off drive C:
 
-1. Install dependencies
+C: is almost full, so the SDK, Gradle, emulators and temp files live on F:.
 
-   ```bash
-   npm install
-   ```
+| What | Where |
+|---|---|
+| Android SDK used for builds (platform 36, build tools 36.0.0, NDK 27.1.12297006, CMake 3.22.1, sdkmanager) | `F:\android_sdk` |
+| Gradle cache (`GRADLE_USER_HOME`, set at user level) | `F:\android_work\gradle` |
+| Emulators (`ANDROID_AVD_HOME`, set at user level): `Pixel7`, `PixelTablet` | `F:\android_work\avd` |
+| Temp files for Metro, Gradle, Java | `F:\tmp` (set per session, see below) |
 
-2. Start the app
+The emulator program and `adb` still run from the old SDK on C: (read only, nothing new is written there).
 
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+Set these in each new terminal (Git Bash) before building:
 
 ```bash
-npm run reset-project
+export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+export ANDROID_HOME="F:/android_sdk" ANDROID_SDK_ROOT="F:/android_sdk"
+export GRADLE_USER_HOME="F:/android_work/gradle" ANDROID_AVD_HOME="F:/android_work/avd"
+export TEMP="F:\\tmp" TMP="F:\\tmp" JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=F:\\tmp"
+export APP_VARIANT=development    # allows http to the local backend; leave out for preview/production builds
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+`android/local.properties` must contain `sdk.dir=F\:/android_sdk`.
 
-### Other setup steps
+## API address
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+Copy `.env.example` to `.env`. `EXPO_PUBLIC_API_URL` includes `/api`.
 
-## Learn more
+- Emulator: `http://10.0.2.2:8000/api` (10.0.2.2 is the PC)
+- Physical phone on the same Wi-Fi: `http://<PC IPv4 from ipconfig>:8000/api`
+- Production: `https://api.bbdsmartscheduler.elyqon.online/api`
 
-To learn more about developing your project with Expo, look at the following resources:
+Run the backend so other devices can reach it: `python manage.py runserver 0.0.0.0:8000`.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## Run on the emulator
 
-## Join the community
+```bash
+npm install
+npx expo prebuild --platform android      # once, or after app.config.ts / plugin changes
+cd android && ./gradlew assembleDebug -x lint && cd ..
+"$LOCALAPPDATA/Android/Sdk/emulator/emulator.exe" -avd Pixel7 -no-snapshot -no-audio &
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+npx expo start --dev-client          # Metro; the debug app loads the JavaScript from here
+```
 
-Join our community of developers creating universal apps.
+## Run on your own Android phone (USB, uses much less disk than an emulator)
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+1. On the phone: Settings, About phone, tap "Build number" 7 times. Then Settings, Developer options, turn on "USB debugging".
+2. Connect the USB cable, choose "File transfer", and accept the "Allow USB debugging" prompt on the phone.
+3. `adb devices` must list the phone as `device` (not `unauthorized`).
+4. Set `.env` to `http://<PC IPv4>:8000/api` (phone and PC on the same Wi-Fi), or keep `http://localhost:8000/api` and run `adb reverse tcp:8000 tcp:8000`.
+5. `adb reverse tcp:8081 tcp:8081` (Metro), then `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` and `npx expo start --dev-client`.
+6. Open "BBD Smart Scheduler" on the phone.
+
+## Checks
+
+```bash
+npm run typecheck && npm run lint && npm test
+```

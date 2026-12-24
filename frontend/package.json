@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test src/lib/seo.test.ts",
+    "test": "node --test src/lib/seo.test.ts src/lib/facultyOptions.test.ts",
     "test:seo": "node --test scripts/seo-live.test.mjs"
   },
   "dependencies": {
