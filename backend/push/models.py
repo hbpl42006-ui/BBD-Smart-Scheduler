@@ -50,3 +50,46 @@ class PushLog(models.Model):
     class Meta:
         ordering = ['-created_at']
         indexes = [models.Index(fields=['kind', 'created_at'])]
+
+
+def default_quiet_days():
+    return [5, 6]  # Saturday and Sunday (Monday is 0)
+
+
+class NotificationSettings(models.Model):
+    """A faculty member's reminder choices. Created with the defaults the first time it is read."""
+    LEAD_CHOICES = (5, 10, 15, 30)
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='notification_settings')
+    class_reminders_enabled = models.BooleanField(default=True)
+    lead_minutes = models.PositiveSmallIntegerField(default=10)
+    morning_digest_enabled = models.BooleanField(default=False)
+    digest_time = models.TimeField(default='07:30')
+    quiet_days = models.JSONField(default=default_quiet_days, blank=True)  # weekdays with no reminders, Monday is 0
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Reminders for {self.user}'
+
+
+class ReminderLog(models.Model):
+    """One row per reminder sent (or attempted), so the every-minute job never sends the same one twice."""
+    class Kind(models.TextChoices):
+        CLASS = 'class', 'Class reminder'
+        DIGEST = 'digest', 'Morning digest'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='reminder_logs')
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.CLASS)
+    date = models.DateField()
+    slot_start = models.TimeField()
+    title = models.CharField(max_length=200, blank=True)
+    body = models.CharField(max_length=500, blank=True)
+    sent = models.PositiveSmallIntegerField(default=0)
+    skipped = models.PositiveSmallIntegerField(default=0)
+    failed = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(fields=['user', 'kind', 'date', 'slot_start'], name='one_reminder_per_class')]

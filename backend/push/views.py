@@ -1,4 +1,7 @@
-"""/api/me/devices/: a faculty member registers or removes the phone that should receive push notifications."""
+"""/api/me/devices/: a faculty member registers or removes the phone that should receive push notifications.
+/api/me/notification-settings/: class reminder choices, and a test reminder."""
+from datetime import datetime
+
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -6,7 +9,8 @@ from rest_framework.views import APIView
 
 from accounts.models import Role
 
-from .models import DeviceToken
+from . import reminders, services
+from .models import DeviceToken, NotificationSettings
 
 
 def _faculty_only(request):
@@ -57,3 +61,75 @@ class UnregisterDevice(MyDevices):
     """POST alias of DELETE for clients that cannot send a body with DELETE."""
     def post(self, request):
         return self.delete(request)
+
+
+class NotificationSettingsView(APIView):
+    """GET/PATCH /api/me/notification-settings/: class reminder choices of the signed-in faculty member."""
+    permission_classes = [IsAuthenticated]
+    FIELDS = ('class_reminders_enabled', 'lead_minutes', 'morning_digest_enabled', 'digest_time', 'quiet_days')
+
+    @staticmethod
+    def payload(prefs):
+        return {'class_reminders_enabled': prefs.class_reminders_enabled, 'lead_minutes': prefs.lead_minutes,
+                'lead_choices': list(NotificationSettings.LEAD_CHOICES), 'morning_digest_enabled': prefs.morning_digest_enabled,
+                'digest_time': prefs.digest_time.strftime('%H:%M') if hasattr(prefs.digest_time, 'strftime') else str(prefs.digest_time)[:5],
+                'quiet_days': sorted(prefs.quiet_days or []), 'time_zone': reminders.zone().key}
+
+    def get(self, request):
+        if (denied := _faculty_only(request)):
+            return denied
+        return Response(self.payload(reminders.settings_for(request.user)))
+
+    def patch(self, request):
+        if (denied := _faculty_only(request)):
+            return denied
+        prefs = reminders.settings_for(request.user)
+        data, errors = request.data, {}
+        unknown = set(data) - set(self.FIELDS)
+        if unknown:
+            errors['detail'] = f'Unknown setting: {", ".join(sorted(unknown))}.'
+        for name in ('class_reminders_enabled', 'morning_digest_enabled'):
+            if name in data:
+                if not isinstance(data[name], bool):
+                    errors[name] = 'Use true or false.'
+                else:
+                    setattr(prefs, name, data[name])
+        if 'lead_minutes' in data:
+            if data['lead_minutes'] not in NotificationSettings.LEAD_CHOICES or isinstance(data['lead_minutes'], bool):
+                errors['lead_minutes'] = f'Choose one of {", ".join(map(str, NotificationSettings.LEAD_CHOICES))} minutes.'
+            else:
+                prefs.lead_minutes = data['lead_minutes']
+        if 'digest_time' in data:
+            try:
+                prefs.digest_time = datetime.strptime(str(data['digest_time']), '%H:%M').time()
+            except ValueError:
+                errors['digest_time'] = 'Use HH:MM, for example 07:30.'
+        if 'quiet_days' in data:
+            days = data['quiet_days']
+            if not isinstance(days, list) or any(isinstance(d, bool) or d not in range(7) for d in days):
+                errors['quiet_days'] = 'A list of weekdays, 0 (Monday) to 6 (Sunday).'
+            else:
+                prefs.quiet_days = sorted(set(days))
+        if errors:
+            return Response(errors, status=400)
+        prefs.save()
+        return Response(self.payload(prefs))
+
+
+class TestReminder(APIView):
+    """POST /api/me/notification-settings/test/: push a sample reminder (my next class) to my own phones now."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if (denied := _faculty_only(request)):
+            return denied
+        faculty = getattr(request.user, 'faculty_profile', None)
+        if faculty is None:
+            return Response({'code': 'FACULTY_PROFILE_NOT_LINKED', 'detail': 'Your account is not linked to a faculty record.'}, status=404)
+        if reminders.throttled(request.user, timezone.now()):
+            return Response({'detail': 'Too many test reminders. Try again in a minute.'}, status=429)
+        alert = reminders.sample(faculty)
+        title, body, data = alert.message(faculty.name)
+        data['test'] = 'true'
+        summary = services.send_now([request.user.pk], kind='class_reminder', title='', body=body, data=data, channel='reminder')
+        return Response({'title': title, 'body': body, 'data': data, 'configured': services.configured(), **summary})

@@ -102,8 +102,10 @@ urlpatterns += [
     path('api/faculty-timetable-page/<uuid:faculty_id>/pdf/', FacultyTimetablePdf.as_view()),
 ]
 
-from push.views import MyDevices, UnregisterDevice  # noqa: E402
+from push.views import MyDevices, NotificationSettingsView, TestReminder, UnregisterDevice  # noqa: E402
 urlpatterns += [
     path('api/me/devices/', MyDevices.as_view()),
     path('api/me/devices/unregister/', UnregisterDevice.as_view()),
+    path('api/me/notification-settings/', NotificationSettingsView.as_view()),
+    path('api/me/notification-settings/test/', TestReminder.as_view()),
 ]
