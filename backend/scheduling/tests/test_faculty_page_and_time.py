@@ -113,3 +113,13 @@ def test_long_subject_table_moves_signatures_together_to_next_page(live):
     model['subjects'] = model['subjects'][:2]
     extra = []
     assert 'Dean' in text(faculty_book._draw_page(model, extra)) and extra == []
+
+
+@pytest.mark.django_db
+def test_page_response_carries_the_publish_date(live):
+    from django.utils import timezone
+    v = live['version']
+    v.published_at = timezone.now()
+    v.save()
+    data = client_for(faculty_user(live['faculty'], 'pub')).get('/api/faculty-timetable-page/me/').json()
+    assert data['version']['published_at'].startswith(str(timezone.now().year))

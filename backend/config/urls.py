@@ -101,3 +101,9 @@ urlpatterns += [
     path('api/faculty-timetable-page/<uuid:faculty_id>/', FacultyTimetablePage.as_view()),
     path('api/faculty-timetable-page/<uuid:faculty_id>/pdf/', FacultyTimetablePdf.as_view()),
 ]
+
+from push.views import MyDevices, UnregisterDevice  # noqa: E402
+urlpatterns += [
+    path('api/me/devices/', MyDevices.as_view()),
+    path('api/me/devices/unregister/', UnregisterDevice.as_view()),
+]

@@ -362,6 +362,8 @@ class VersionLifecycle(APIView):
                 mail_all=faculty_mail.automatic()
                 transaction.on_commit(lambda old=previous_published[0] if previous_published else None,new=version,actor=request.user,personal=not mail_all: notify_published_diff(old,new,actor,email=personal))
                 if mail_all: faculty_mail.queue(version,request.user)
+                from push import events as push_events
+                push_events.timetable_published(version)
             else:return Response({'detail':'Unsupported lifecycle action.'},400)
         return Response(TimetableVersionSerializer(version).data)
 

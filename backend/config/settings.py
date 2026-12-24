@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     'approvals',
     'notifications',
     'broadcasts',
+    'push',
     'reports',
     'audit',
     'common',
@@ -188,6 +189,12 @@ TIMETABLE_MAIL_PER_MINUTE = int(os.environ.get('TIMETABLE_MAIL_PER_MINUTE', '20'
 TIMETABLE_MAIL_RETRIES = int(os.environ.get('TIMETABLE_MAIL_RETRIES', '3'))
 TIMETABLE_MAIL_RETRY_DELAY = float(os.environ.get('TIMETABLE_MAIL_RETRY_DELAY', '5'))  # seconds, doubled each retry
 TIMETABLE_MAIL_INLINE = False   # tests set True to send in the same thread
+
+# Push notifications (Firebase Cloud Messaging). The service account key is a FILE PATH from the environment, never
+# in code. Without it, pushes are skipped and logged. PUSH_TEST_USER_EMAIL limits every push to that one user.
+FIREBASE_CREDENTIALS_FILE = os.environ.get('FIREBASE_CREDENTIALS_FILE', '').strip()
+PUSH_TEST_USER_EMAIL = os.environ.get('PUSH_TEST_USER_EMAIL', '').strip()
+PUSH_INLINE = False   # tests set True
 
 # Industry trainers who are not Faculty records. A sheet name of the short name, or "<name> (Industry Trainer)",
 # is kept as an external trainer: shown on the timetable, but no workload, clash check or email.

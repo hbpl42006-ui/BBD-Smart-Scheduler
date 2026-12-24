@@ -77,7 +77,8 @@ class FacultyTimetablePage(_Base):
         if model is None:
             return Response({'detail': 'No timetable could be built.'}, status=404)
         return Response({'page': model, 'version': {'id': str(version.pk), 'version_no': version.version_no, 'status': version.status,
-                                                    'label': version_label(version), 'is_live': version.status == 'PUBLISHED'}})
+                                                    'label': version_label(version), 'is_live': version.status == 'PUBLISHED',
+                                                    'published_at': version.published_at.isoformat() if version.published_at else None}})
 
 
 class FacultyTimetablePdf(_Base):

@@ -360,6 +360,8 @@ class TemporaryPlanReview(APIView):
                 if not impact['valid']: return Response(impact,status=400)
                 plan.status=TemporarySchedulePlan.Status.PUBLISHED;plan.published_at=timezone.now();plan.published_impact=impact
                 plan.save(update_fields=['status','published_at','published_impact','updated_at'])
+                from push import events as push_events
+                push_events.temporary_plan_published(plan)  # sent after the commit, only to affected faculty
                 record('TEMPORARY_PLAN_PUBLISHED',request.user,timetable=plan.base_timetable_version.timetable,
                        version=plan.base_timetable_version,entity_type='TemporarySchedulePlan',entity_id=plan.pk,
                        metadata={'plan_id':str(plan.pk),'start_date':plan.start_date.isoformat(),'end_date':plan.end_date.isoformat()})

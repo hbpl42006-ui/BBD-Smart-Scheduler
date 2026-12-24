@@ -200,6 +200,8 @@ class TrainingSchedules(APIView):
                 plan.save(update_fields=['status', 'published_at', 'published_impact', 'updated_at'])
                 record('TEMPORARY_PLAN_PUBLISHED', request.user, timetable=version.timetable, version=version,
                        entity_type='TemporarySchedulePlan', entity_id=plan.pk, metadata={'plan_id': str(plan.pk)})
+                from push import events as push_events
+                push_events.temporary_plan_published(plan)
                 if email_faculty is True:
                     emailing = faculty_mail.queue_training(plan, request.user)
         except _DryRun:

@@ -515,6 +515,8 @@ def publish(version_id, user, email_faculty=False, faculty_ids=None, include_emp
         emailing = 0
         if email_faculty:
             emailing = faculty_mail.queue(draft, user, faculty_ids, include_empty)
+            from push import events as push_events
+            push_events.timetable_published(draft, faculty_ids)  # the same chosen faculty get a push (after commit)
     return {'version_no': draft.version_no, 'emailing': emailing}
 
 
