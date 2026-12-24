@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 const BASE = process.env.SEO_BASE_URL || 'http://localhost:3100';
-const PUBLIC = ['/', '/features', '/about', '/faq', '/contact'];
+const PUBLIC = ['/', '/features', '/about', '/faq', '/contact', '/privacy'];
 const PRIVATE = ['/dashboard', '/timetables', '/faculty-workload', '/section-timetables', '/broadcasts', '/login'];
 const get = async path => { const response = await fetch(BASE + path, { redirect: 'manual' }); return { response, html: await response.text() }; };
 const count = (html, pattern) => (html.match(pattern) || []).length;

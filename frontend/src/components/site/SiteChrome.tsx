@@ -70,6 +70,7 @@ export function SiteFooter() {
         <nav aria-label="Footer" className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 md:justify-items-start">
           <Link href="/" className="py-1 text-muted hover:text-navy">Home</Link>
           {NAV_LINKS.map(link => <Link key={link.href} href={link.href} className="py-1 text-muted hover:text-navy">{link.label}</Link>)}
+          <Link href="/privacy" className="py-1 text-muted hover:text-navy">Privacy policy</Link>
           <Link href="/login" className="py-1 font-medium text-navy hover:underline">Sign in</Link>
         </nav>
       </div>
