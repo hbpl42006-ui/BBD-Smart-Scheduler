@@ -2,6 +2,7 @@ import { Mail } from 'lucide-react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { PageHeading, PageShell } from '@/components/site/SiteChrome';
+import { CONTACT_EMAIL } from '@/lib/contact';
 import { pageMetadata } from '@/lib/seo';
 
 export const metadata = pageMetadata('/privacy');
@@ -23,7 +24,7 @@ function List({ items }: { items: ReactNode[] }) {
 }
 
 export default function Privacy() {
-  const email = process.env.NEXT_PUBLIC_CONTACT_EMAIL; // set in Vercel, never hard coded
+  const email = CONTACT_EMAIL;
   const contact = email
     ? <a href={`mailto:${email}`} className="font-semibold text-navy hover:underline">{email}</a>
     : <span className="font-semibold text-ink">your department Timetable Coordinator</span>;

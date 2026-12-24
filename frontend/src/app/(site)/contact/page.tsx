@@ -1,12 +1,13 @@
 import { LifeBuoy, Mail } from 'lucide-react';
 import Link from 'next/link';
 import { PageHeading, PageShell, buttonPrimary } from '@/components/site/SiteChrome';
+import { CONTACT_EMAIL } from '@/lib/contact';
 import { pageMetadata } from '@/lib/seo';
 
 export const metadata = pageMetadata('/contact');
 
 export default function Contact() {
-  const email = process.env.NEXT_PUBLIC_CONTACT_EMAIL; // set in Vercel, never hard coded
+  const email = CONTACT_EMAIL;
   return (
     <PageShell>
       <PageHeading eyebrow="Contact" title="We are here to help." />

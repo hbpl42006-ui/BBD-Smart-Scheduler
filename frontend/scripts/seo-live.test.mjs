@@ -103,10 +103,13 @@ test('home page: one Sign in call to action, sticky header, mockup is hidden fro
   assert.match(html, /aria-label="(Open|Close) menu"/);
 });
 
-test('contact page: coordinator card, and no mailto button unless NEXT_PUBLIC_CONTACT_EMAIL is set', async () => {
+test('contact and privacy pages: coordinator card and the contact email', async () => {
   const { html } = await get('/contact');
   assert.match(html, /Contact your department Timetable Coordinator/);
-  if (!process.env.NEXT_PUBLIC_CONTACT_EMAIL) assert.doesNotMatch(html, /href="mailto:/);
+  assert.match(html, /href="mailto:[^"]+@[^"]+"/);
+  const privacy = await get('/privacy');
+  assert.match(privacy.html, /Deleting your account and data/);
+  assert.match(privacy.html, /href="mailto:[^"]+@[^"]+"/);
 });
 
 test('login page: labelled fields with the right autocomplete, no prefilled values, noindex', async () => {
