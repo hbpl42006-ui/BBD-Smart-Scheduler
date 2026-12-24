@@ -1,7 +1,14 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
 import type { ExpoConfig } from 'expo/config';
 
 // APP_VARIANT=development allows plain http (local backend). Preview and production builds are HTTPS only.
 const dev = process.env.APP_VARIANT === 'development';
+
+// Firebase config for push. Used only when the file is present, so a build without it still succeeds
+// (push registration then reports Firebase as not configured). The file is gitignored.
+const googleServicesFile = existsSync(join(__dirname, 'google-services.json')) ? './google-services.json' : undefined;
 
 const config: ExpoConfig = {
   name: 'BBD Smart Scheduler',
@@ -21,6 +28,7 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: true,
     permissions: ['USE_BIOMETRIC', 'POST_NOTIFICATIONS'],
+    ...(googleServicesFile ? { googleServicesFile } : {}),
   },
   plugins: [
     'expo-router',
@@ -28,9 +36,16 @@ const config: ExpoConfig = {
     ['expo-splash-screen', { backgroundColor: '#0B2A5B', image: './assets/images/splash-icon.png', imageWidth: 168 }],
     ['expo-build-properties', { android: { usesCleartextTraffic: dev } }],
     'expo-local-authentication',
-    'expo-notifications',
+    ['expo-notifications', {
+      icon: './assets/images/android-icon-monochrome.png',
+      color: '#0B2A5B',
+      defaultChannel: 'timetable-updates-v1',
+      sounds: ['./assets/sounds/chime.wav', './assets/sounds/bell.wav', './assets/sounds/soft.wav'],
+    }],
   ],
   experiments: { typedRoutes: true, reactCompiler: true },
+  owner: 'sonunipt',
+  extra: { eas: { projectId: '868b3016-308e-40a3-ae99-56d29e55bc78' } },
 };
 
 export default config;

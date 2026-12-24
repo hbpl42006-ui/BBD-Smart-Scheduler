@@ -11,6 +11,7 @@ import { PdfIconButton } from '@/components/PdfIconButton';
 import { HeroBackground } from '@/components/schedule/HeroBackground';
 import { RoomTag, TypeChip } from '@/components/schedule/TypeChip';
 import { Screen } from '@/components/Screen';
+import { VoiceCard } from '@/components/VoiceCard';
 import { EmptyState, ErrorState, ListSkeleton } from '@/components/StateViews';
 import { Card } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -108,6 +109,8 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         )}
+
+        <VoiceCard />
 
         {activePlans.map(plan => {
           const replaced = plan.changes.filter(c => c.cancelled).length, extra = plan.changes.length - replaced;

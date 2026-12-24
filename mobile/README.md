@@ -78,6 +78,43 @@ Notes for this PC: 8 GB RAM, so build only the CPUs you need (`x86_64` for the e
 React Native 0.88 needs platform `android-37.0` and build tools `37.0.0` in `F:\android_sdk`. If a C++ step fails with
 "ninja: failed recompaction: Permission denied", delete that library's `android/.cxx` folder and build again.
 
+## Development build (push, reminder sounds and voice)
+
+Expo Go cannot receive push messages or play custom notification sounds, so reminders are tested in a development build.
+
+Windows limits paths to 260 characters and long paths are off on this PC, so the native build runs from a short copy:
+
+```bash
+robocopy "F:\BBD Smart Scheduler\mobile" F:\m /E /XD node_modules android ios .expo dist   # copy the project
+cd /f/m && npm ci                                                                           # packages (cache on F:)
+APP_VARIANT=development npx expo prebuild --platform android --no-install                  # android/ from app.config.ts
+# android/local.properties: sdk.dir=F\:/android_sdk ; gradle.properties: reactNativeArchitectures=arm64-v8a
+bash scripts/build-dev-android.sh                                                             # assembleDebug, stops if a drive drops below 1 GB
+```
+
+APK: `F:\m\android\app\build\outputs\apk\debug\app-debug.apk`
+
+Install without a cable: `python scripts/serve_apk.py <apk>` prints a QR code; scan it on the phone (same Wi-Fi), download, Install.
+With a cable: `F:\android_sdk\platform-tools\adb.exe install -r <apk>`.
+
+Then run Metro from this folder and open the app (it finds Metro on the LAN, or scan the QR):
+
+```bash
+npx expo start --dev-client --lan
+```
+
+`google-services.json` (Firebase, gitignored) is used only when it is in this folder. Without it the build still works:
+the phone schedules its own reminders, and server push shows "not set up in this build".
+
+### Reminders on the phone
+- The next 7 days of reminders are scheduled from the saved timetable (works offline), with temporary changes applied.
+- A server reminder (data-only FCM message) for the same class has the same id, so only one notification shows.
+- Speak aloud: chime first, then Hindi (hi-IN) or English (en-IN) at rate 0.9. No voice in Do Not Disturb.
+- Profile > Class reminders: on/off, 5/10/15/30 minutes, sound, voice and language, morning summary, Send a test reminder.
+
+### Server job
+`python manage.py send_class_reminders` every minute (cron). Dry run: `python manage.py simulate_reminders --email <faculty> --at "2026-12-28 09:50"`.
+
 ## Install on a phone or tablet
 
 - USB: `adb install -r android/app/build/outputs/apk/release/app-release.apk`

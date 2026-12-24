@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import axios from 'axios';
 import { CACHE_KEYS } from '@/api/hooks';
 import { api, describeError, isNetworkError, setSessionExpiredHandler } from '@/lib/client';
+import { unregisterPushToken } from '@/lib/notifications';
 import { secureTokens } from '@/lib/tokens';
 
 export type User = {
@@ -40,6 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
   const finishSignOut = useCallback(async () => {
+    await unregisterPushToken().catch(() => undefined); // this phone stops getting pushes and reminders for the account
     await secureTokens.clear();
     await AsyncStorage.multiRemove([USER_KEY, 'seen_version', ...CACHE_KEYS]).catch(() => undefined); // nothing of this faculty stays on the phone
     queryClient.clear();
