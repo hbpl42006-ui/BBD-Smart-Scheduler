@@ -8,7 +8,7 @@ import { pageMetadata } from '@/lib/seo';
 export const metadata = pageMetadata('/privacy');
 
 // Change this date whenever the text below changes (and the `updated` date of /privacy in src/lib/seo.ts).
-const LAST_UPDATED = '24 December 2026';
+const LAST_UPDATED = '25 December 2026';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -34,13 +34,13 @@ export default function Privacy() {
       <PageHeading
         eyebrow="Privacy policy"
         title="How BBD Smart Scheduler handles your data."
-        intro="This policy covers the BBD Smart Scheduler website and the BBD Smart Scheduler mobile app, used by the faculty of BBD University, School of Engineering."
+        intro="This policy covers the BBD Smart Scheduler website and the BBD Smart Scheduler mobile app, used by the faculty and authorised staff (Dean, HOD, Timetable Coordinator and Super Admin) of BBD University, School of Engineering."
       />
       <p className="-mt-6 mb-12 text-sm text-muted">Last updated: {LAST_UPDATED}</p>
 
       <div className="space-y-12 text-lg leading-relaxed text-muted">
         <Section title="Who we are">
-          <p>BBD Smart Scheduler is the timetable system of BBD University, School of Engineering, Lucknow. It is run by the Timetable Coordinator of the School. Faculty use it to see their own weekly timetable, teaching hours and class reminders. Accounts are created by the university, there is no public sign up.</p>
+          <p>BBD Smart Scheduler is the timetable system of BBD University, School of Engineering, Lucknow. It is run by the Timetable Coordinator of the School. Faculty use it to see their own weekly timetable, teaching hours and class reminders. Authorised staff (Dean, HOD, Timetable Coordinator and Super Admin) also use it to view the published timetable and the teaching hours of the departments they look after. Accounts are created by the university, there is no public sign up.</p>
         </Section>
 
         <Section title="What data we collect">
@@ -69,8 +69,8 @@ export default function Privacy() {
             'Your data is not sold, and it is not shared with any third party.',
             'There are no ads and no advertising or tracking partners in the website or the app.',
             'All data between the app, the website and our server travels over HTTPS (encrypted).',
-            'You see only your own timetable. The public pages of this website never show timetables, names or rooms.',
-            'Only the Timetable Coordinator and authorised department staff can see faculty records, to build and publish timetables.',
+            'Faculty see only their own timetable. The public pages of this website never show timetables, names or rooms.',
+            'Only authorised staff (Dean, HOD, Timetable Coordinator and Super Admin) can view other faculty members\' timetables and teaching hours, and only for the departments they look after. In the mobile app this is read only.',
           ]} />
         </Section>
 

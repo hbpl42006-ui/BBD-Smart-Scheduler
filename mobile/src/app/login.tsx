@@ -45,7 +45,7 @@ export default function Login() {
             <Button title="Sign in" loading={busy} onPress={submit} icon={busy ? undefined : <LogIn size={18} color={colors.onPrimary} />} />
           </Card>
         </Animated.View>
-        <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>BBD University, School of Engineering. Accounts are created by the university.</Text>
+        <Text variant="caption" tone="muted" style={{ textAlign: 'center' }}>For BBD University faculty and authorised staff, School of Engineering. Accounts are created by the university.</Text>
       </View>
     </Screen>
   );

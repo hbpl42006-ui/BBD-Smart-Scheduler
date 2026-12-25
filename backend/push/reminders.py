@@ -22,7 +22,8 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from academics.models import Section
-from accounts.models import Role, User
+from accounts.app_access import APP_ROLES
+from accounts.models import User
 from common.timefmt import fmt_time
 from scheduling.models import TimeSlot
 from scheduling.services import temporary_schedules as ts
@@ -195,7 +196,7 @@ def digest_due(faculty, now, prefs, version=None):
 
 def candidates():
     """Faculty users who could get a reminder: active, linked to a faculty record, with a registered phone."""
-    users = User.objects.filter(role=Role.FACULTY, is_active=True, faculty_profile__isnull=False,
+    users = User.objects.filter(role__in=APP_ROLES, is_active=True, faculty_profile__isnull=False,
                                 device_tokens__active=True).distinct().select_related('faculty_profile')
     test_email = (getattr(settings, 'PUSH_TEST_USER_EMAIL', '') or '').strip()
     if test_email:

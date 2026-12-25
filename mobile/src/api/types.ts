@@ -20,3 +20,26 @@ export type TemporaryChange = {
 };
 export type TemporaryPlan = { id: string; title: string; event_type: string; start_date: string; end_date: string; changes: TemporaryChange[] };
 export type TemporaryResponse = { today: string; version: { id: string; label: string }; plans: TemporaryPlan[] };
+
+// Browse (read only, /api/browse/...).
+export type BrowseKind = 'faculty' | 'section' | 'room';
+export type BrowseVersion = { id: string; label: string; version_no: number; published_at: string | null };
+export type BrowseOptions = {
+  version: BrowseVersion | null; all_departments: boolean;
+  faculty: { id: string; name: string; employee_code: string; department: string }[];
+  sections: { id: string; name: string; year: number; program: string; department: string }[];
+  rooms: { id: string; name: string }[];
+};
+export type BrowseClass = {
+  start: string; end: string; periods: number; code: string; subject: string; type: 'Theory' | 'Practical';
+  sections: string[]; rooms: string[]; faculty: string[];
+};
+export type BrowseTimetable = {
+  kind: BrowseKind; id: string; title: string; subtitle: string; version: BrowseVersion;
+  days: { day: string; day_full: string; classes: BrowseClass[] }[];
+};
+export type BrowseWorkloadRow = {
+  id: string; name: string; employee_code: string; department: string;
+  theory_hours: number; practical_hours: number; total_hours: number; periods: number; sections: string[];
+};
+export type BrowseWorkload = { version: BrowseVersion | null; faculty: BrowseWorkloadRow[] };

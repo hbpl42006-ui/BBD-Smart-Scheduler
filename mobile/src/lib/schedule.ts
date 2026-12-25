@@ -10,6 +10,7 @@ export type ClassItem = {
   periods: number; marker: string;
   cancelledBy?: string;                 // a training or temporary plan replaces this class on this date
   temporary?: string;                   // an extra session from a plan
+  faculty?: string[];                   // Browse only: who takes the class
 };
 
 /** "CSAI 2A" and "CSAI-2A" both show as "CSAI-2A", "CS 4F" as "CS-4F", so one format is used everywhere in the app. */

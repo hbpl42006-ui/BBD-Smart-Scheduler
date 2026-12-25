@@ -1,9 +1,10 @@
 import { CalendarCheck, CalendarDays, Clock, RefreshCw, Sun, Users, Wifi, WifiOff, X } from 'lucide-react-native';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, RefreshControl, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useMyPage, useMyTemporary } from '@/api/hooks';
+import { useAuth } from '@/auth/AuthContext';
 import { ClassCard } from '@/components/schedule/ClassCard';
 import { ClassDetailSheet } from '@/components/schedule/ClassDetailSheet';
 import { Avatar } from '@/components/Avatar';
@@ -19,6 +20,7 @@ import { Text } from '@/components/ui/Text';
 import { useNow } from '@/hooks/useNow';
 import { useOnline } from '@/hooks/useOnline';
 import { useVersionBanner } from '@/hooks/useVersionBanner';
+import { accessOf } from '@/lib/access';
 import { describeError } from '@/lib/client';
 import { pdfFileName } from '@/lib/pdf';
 import {
@@ -45,7 +47,14 @@ function Pill({ text }: { text: string }) {
   return <View style={{ backgroundColor: colors.theoryBg, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 }}><Text variant="caption" style={{ color: colors.theory }}>{text}</Text></View>;
 }
 
-export default function HomeScreen() {
+/** Staff who are not linked to a Faculty record have no personal timetable: they open on Browse. */
+export default function HomeTab() {
+  const access = accessOf(useAuth().user);
+  if (!access.has_own_timetable) return <Redirect href={access.can_browse ? '/browse' : '/profile'} />;
+  return <HomeScreen />;
+}
+
+function HomeScreen() {
   const { colors, dark } = useTheme();
   const router = useRouter();
   const now = useNow();

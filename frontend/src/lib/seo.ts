@@ -40,7 +40,7 @@ export const PUBLIC_PAGES: PublicPage[] = [
     description: 'Need your account or found a mistake in your timetable? Contact your department Timetable Coordinator. Timetable data is never shown on this public site.',
   },
   {
-    path: '/privacy', updated: '2026-12-24', changeFrequency: 'yearly', priority: 0.3,
+    path: '/privacy', updated: '2026-12-25', changeFrequency: 'yearly', priority: 0.3,
     title: 'Privacy Policy | BBD Smart Scheduler Web and Mobile App',
     description: 'How BBD Smart Scheduler handles faculty data: what is collected, why, how it stays private, and how to ask the Timetable Coordinator to delete your account.',
   },

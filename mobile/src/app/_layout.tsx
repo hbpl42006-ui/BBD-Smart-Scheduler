@@ -12,6 +12,7 @@ import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { LockScreen } from '@/components/LockScreen';
 import { NotificationsBridge } from '@/hooks/useNotifications';
+import { accessOf } from '@/lib/access';
 import { readPrefs } from '@/lib/prefs';
 import { isNetworkError } from '@/lib/client';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
@@ -59,7 +60,8 @@ function Gate() {
     <>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
-      {status === 'signedIn' && !user?.must_change_password && <NotificationsBridge />}
+      {/* Reminders and push only for people with their own classes (linked to a Faculty record). */}
+      {status === 'signedIn' && !user?.must_change_password && accessOf(user).has_own_timetable && <NotificationsBridge />}
       {locked && status === 'signedIn' && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           <LockScreen onUnlock={unlock} onSignOut={lockedSignOut} />

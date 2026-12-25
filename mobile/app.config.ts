@@ -20,7 +20,9 @@ const config: ExpoConfig = {
   userInterfaceStyle: 'automatic',
   android: {
     package: 'in.ac.bbdu.smartscheduler',
-    versionCode: 1,
+    // Production builds take their versionCode from EAS (appVersionSource remote, autoIncrement in eas.json).
+    // This value seeds that counter and is used by local and development builds.
+    versionCode: 2,
     adaptiveIcon: {
       foregroundImage: './assets/images/android-icon-foreground.png',
       backgroundImage: './assets/images/android-icon-background.png',

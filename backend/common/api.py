@@ -16,6 +16,8 @@ from openpyxl import Workbook
 from academics.delivery import get_section_delivery_policy
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
+from accounts.app_access import APP_REFUSED_MESSAGE, app_access, can_use_app
 from accounts.models import User
 from institutions.models import Institution, Department, Program
 from academics.models import AcademicSession, Semester, Section, Course, CourseOffering
@@ -51,7 +53,22 @@ class CSVExportRenderer(ExportFileRenderer):
 class LoginSerializer(TokenObtainPairSerializer):
     username_field = 'email'
     def validate(self, attrs):
-        data = super().validate(attrs); data['user'] = UserSerializer(self.user).data; return data
+        mobile = str(self.context['request'].data.get('client', '')).lower() == 'mobile'
+        try:
+            data = super().validate(attrs)
+        except AuthenticationFailed:
+            # The mobile app says why a correct password for a switched off account does not work.
+            # A wrong password still gets the usual answer, so this never tells anyone which emails exist.
+            if mobile:
+                found = User.objects.filter(email=attrs.get('email')).first()
+                if found and not found.is_active and found.check_password(attrs.get('password') or ''):
+                    raise PermissionDenied(APP_REFUSED_MESSAGE)
+            raise
+        if mobile and not can_use_app(self.user):
+            raise PermissionDenied(APP_REFUSED_MESSAGE)  # no tokens are handed out
+        data['user'] = UserSerializer(self.user).data
+        data['user']['app_access'] = app_access(self.user)
+        return data
 class LoginView(TokenObtainPairView):
     permission_classes = [AllowAny]; serializer_class = LoginSerializer
 
@@ -264,11 +281,11 @@ def change_password(request):
     user.set_password(new)
     user.must_change_password = False
     user.save(update_fields=['password', 'must_change_password', 'updated_at'])
-    return Response(UserSerializer(user).data)
+    return Response({**UserSerializer(user).data, 'app_access': app_access(user)})
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-def me(request): return Response(UserSerializer(request.user).data)
+def me(request): return Response({**UserSerializer(request.user).data, 'app_access': app_access(request.user)})
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])

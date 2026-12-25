@@ -12,6 +12,7 @@ import { Card } from '@/components/ui/Card';
 import { Segments } from '@/components/ui/Segments';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Text } from '@/components/ui/Text';
+import { accessOf } from '@/lib/access';
 import { safeEmployeeCode, usePrefs } from '@/lib/prefs';
 import { useTheme, type ThemeMode } from '@/theme/ThemeProvider';
 
@@ -36,7 +37,8 @@ function Section({ icon, title, children }: { icon: ReactNode; title: string; ch
 export default function ProfileScreen() {
   const { user, signOut } = useAuth();
   const { colors, mode, setMode } = useTheme();
-  const page = useMyPage().data?.page;
+  const access = accessOf(user);
+  const page = useMyPage(access.has_own_timetable).data?.page;
   const { prefs, update } = usePrefs();
   const [biometricAvailable, setBiometricAvailable] = useState(false);
 
@@ -64,9 +66,11 @@ export default function ProfileScreen() {
         <Text variant="title" style={{ marginBottom: 8 }}>Profile</Text>
 
         <Card style={{ gap: 16, padding: 16 }}>
-          <Row label="Name" value={page?.faculty.name ?? user?.faculty?.name ?? user?.display_name} />
-          <Row label="Employee code" value={page ? safeEmployeeCode(page.faculty.employee_code) : undefined} />
-          <Row label="Department" value={page?.faculty.department} />
+          <Row label="Name" value={page?.faculty.name ?? user?.faculty?.name ?? user?.display_name ?? ''} />
+          <Row label="Role" value={access.role_label} />
+          {access.has_own_timetable && <Row label="Employee code" value={page ? safeEmployeeCode(page.faculty.employee_code) : undefined} />}
+          {access.has_own_timetable && <Row label="Department" value={page?.faculty.department} />}
+          {access.can_browse && !!access.browse_scope && <Row label="You can browse" value={access.browse_scope} />}
           <Row label="Email" value={user?.email ?? ''} />
           <Text variant="caption" tone="muted">These details come from the university records. Contact your Timetable Coordinator to correct them.</Text>
         </Card>
@@ -76,7 +80,7 @@ export default function ProfileScreen() {
             options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
         </Section>
 
-        <ReminderSettings />
+        {access.has_own_timetable && <ReminderSettings />}
 
         {biometricAvailable && (
           <Section icon={<Fingerprint size={18} color={colors.primary} />} title="App lock">
@@ -89,7 +93,7 @@ export default function ProfileScreen() {
         )}
 
         <Section icon={<Info size={18} color={colors.primary} />} title="About">
-          <Text tone="muted">BBD Smart Scheduler for faculty, BBD University, School of Engineering.</Text>
+          <Text tone="muted">BBD Smart Scheduler for faculty and authorised staff, BBD University, School of Engineering.</Text>
           <Text tone="muted">Version {Constants.expoConfig?.version ?? '1.0.0'}</Text>
         </Section>
 

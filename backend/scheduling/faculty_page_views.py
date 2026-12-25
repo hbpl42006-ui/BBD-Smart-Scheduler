@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academics.models import Section
+from accounts.app_access import own_faculty
 from accounts.models import Role
 from faculty.models import Faculty
 from common.timefmt import fmt_range
@@ -40,6 +41,11 @@ class _Base(APIView):
             if source != 'live':
                 return None, None, Response({'detail': 'Faculty can only see the published timetable.'}, status=403)
             person = own
+        elif faculty_id is None and own_faculty(user) is not None:
+            # "me" for an HOD, Dean, Timetable Coordinator or Super Admin who also teaches: their own record, live only.
+            if source != 'live':
+                return None, None, Response({'detail': 'Your own page only shows the published timetable.'}, status=403)
+            person = own_faculty(user)
         elif user.is_superuser or user.role in ADMIN_ROLES:
             if faculty_id is None:
                 return None, None, Response({'detail': 'Choose a faculty member.'}, status=400)

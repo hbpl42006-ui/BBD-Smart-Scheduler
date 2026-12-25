@@ -5,10 +5,10 @@ import { Card } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Text } from '@/components/ui/Text';
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({ message, onRetry, title = 'Could not load your timetable' }: { message: string; onRetry?: () => void; title?: string }) {
   return (
     <Card style={{ gap: 12, alignItems: 'flex-start' }} accessibilityRole="alert">
-      <Text variant="bodyStrong">Could not load your timetable</Text>
+      <Text variant="bodyStrong">{title}</Text>
       <Text tone="muted">{message}</Text>
       {onRetry && <Button title="Try again" variant="secondary" onPress={onRetry} />}
     </Card>

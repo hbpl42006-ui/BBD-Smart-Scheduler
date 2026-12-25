@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.app_access import own_faculty
 from accounts.models import Role
 
 from . import reminders, services
@@ -14,9 +15,10 @@ from .models import DeviceToken, NotificationSettings
 
 
 def _faculty_only(request):
-    if request.user.role != Role.FACULTY:
-        return Response({'detail': 'Push notifications are only for faculty accounts.'}, status=403)
-    return None
+    """Phones and reminders are for people who teach: app users linked to a Faculty record."""
+    if request.user.role == Role.FACULTY or own_faculty(request.user) is not None:
+        return None
+    return Response({'detail': 'Class reminders are only for accounts linked to a faculty record.'}, status=403)
 
 
 def _token(request):

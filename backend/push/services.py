@@ -1,6 +1,6 @@
 """Sending push notifications with Firebase Cloud Messaging (firebase-admin).
 
-- Only FACULTY users ever receive a push.
+- Only app users linked to a faculty record (faculty, or HOD, Dean, Coordinator, Super Admin who teach) receive a push.
 - No credentials (FIREBASE_CREDENTIALS_FILE unset or missing) means every push is skipped and logged, nothing fails.
 - PUSH_TEST_USER_EMAIL, when set, sends only to that one user (safe testing on a real database).
 - Sending runs after the database commit, in a background thread (PUSH_INLINE=True in tests).
@@ -13,7 +13,8 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from accounts.models import Role, User
+from accounts.app_access import APP_ROLES
+from accounts.models import User
 
 from .models import DeviceToken, PushLog
 
@@ -65,8 +66,8 @@ def _send_one(token, title, body, data, channel):
 
 
 def faculty_recipients(user_ids):
-    """Active FACULTY users among these ids (and only the test user when PUSH_TEST_USER_EMAIL is set)."""
-    users = User.objects.filter(pk__in=list(user_ids), role=Role.FACULTY, is_active=True)
+    """Active app users linked to a faculty record among these ids (and only the test user when PUSH_TEST_USER_EMAIL is set)."""
+    users = User.objects.filter(pk__in=list(user_ids), role__in=APP_ROLES, is_active=True, faculty_profile__isnull=False)
     test_email = (getattr(settings, 'PUSH_TEST_USER_EMAIL', '') or '').strip()
     if test_email:
         users = users.filter(email__iexact=test_email)

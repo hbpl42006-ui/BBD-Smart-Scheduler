@@ -109,3 +109,11 @@ urlpatterns += [
     path('api/me/notification-settings/', NotificationSettingsView.as_view()),
     path('api/me/notification-settings/test/', TestReminder.as_view()),
 ]
+
+# Mobile app Browse (read only): HOD, Dean, Timetable Coordinator and Super Admin.
+from scheduling.browse_views import BrowseOptions, BrowseTimetable, BrowseWorkload  # noqa: E402
+urlpatterns += [
+    path('api/browse/options/', BrowseOptions.as_view()),
+    path('api/browse/timetable/', BrowseTimetable.as_view()),
+    path('api/browse/workload/', BrowseWorkload.as_view()),
+]
