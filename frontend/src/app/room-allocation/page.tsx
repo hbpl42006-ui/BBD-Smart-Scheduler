@@ -55,7 +55,7 @@ export default function Page() {
   }, []);
 
   useEffect(() => {
-    if (version) schedulingApi.roomAllocation(version).then(setEntries).catch(() => setError('Unable to load allocation.'));
+    if (version) schedulingApi.roomAllocation(version).then(setEntries).catch((reason: { response?: { status?: number } }) => setError(reason?.response?.status === 403 ? 'Room allocation is for staff only.' : 'Unable to load allocation.'));
   }, [version]);
 
   const state = (room: Room, slot: TimeSlot) => {

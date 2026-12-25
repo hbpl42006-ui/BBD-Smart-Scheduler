@@ -136,5 +136,7 @@ export function routeFor(data: Record<string, unknown> | null | undefined): stri
     return weekday <= 4 ? `/week?day=${weekday}` : '/';
   }
   if (type === 'temporary_plan') return '/week';
+  if (type === 'timetable_changes') return typeof data?.notification_id === 'string' && data.notification_id ? `/updates?id=${data.notification_id}` : '/updates';
+  if (type === 'timetable_changes_test') return '/updates';
   return '/';
 }

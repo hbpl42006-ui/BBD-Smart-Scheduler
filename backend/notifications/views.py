@@ -11,17 +11,21 @@ from django.conf import settings
 import json,hmac,hashlib
 from .services import sanitize_provider_error
 
+TIMETABLE_EVENTS=('TIMETABLE_UPDATED','TIMETABLE_PUBLISHED')
+def _kind(qs,request):
+    """?kind=timetable: only the timetable change and publish notices (the app's Updates list)."""
+    return qs.filter(event_type__in=TIMETABLE_EVENTS) if request.query_params.get('kind')=='timetable' else qs
 def serialize(n): return {'id':str(n.id),'event_type':n.event_type,'title':n.title,'message':n.message,'action_url':n.action_url,'metadata':n.metadata,'is_read':n.is_read,'created_at':n.created_at}
 class NotificationList(APIView):
     permission_classes=[IsAuthenticated]
     def get(self,request):
-        qs=Notification.objects.filter(recipient=request.user)
+        qs=_kind(Notification.objects.filter(recipient=request.user),request)
         if request.query_params.get('unread') in ('1','true','True'): qs=qs.filter(is_read=False)
         page=max(int(request.query_params.get('page',1)),1); size=20; total=qs.count(); rows=qs[(page-1)*size:page*size]
         return Response({'results':[serialize(n) for n in rows],'count':total,'page':page,'page_size':size})
 class NotificationUnreadCount(APIView):
     permission_classes=[IsAuthenticated]
-    def get(self,request): return Response({'count':Notification.objects.filter(recipient=request.user,is_read=False).count()})
+    def get(self,request): return Response({'count':_kind(Notification.objects.filter(recipient=request.user,is_read=False),request).count()})
 class NotificationRead(APIView):
     permission_classes=[IsAuthenticated]
     def post(self,request,notification_id):

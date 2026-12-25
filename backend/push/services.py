@@ -21,7 +21,8 @@ from .models import DeviceToken, PushLog
 logger = logging.getLogger(__name__)
 
 # Android notification channels. Changing a channel's sound or importance needs a NEW id (channels are immutable).
-CHANNELS = {'timetable': 'timetable-updates-v1', 'reminder': 'class-reminders-v1'}
+CHANNELS = {'timetable': 'timetable-updates-v1', 'reminder': 'class-reminders-v1',
+            'changes': 'timetable_changes'}  # 'Timetable changes', high importance (made by the app)
 
 _app = None
 _app_lock = threading.Lock()
@@ -74,6 +75,51 @@ def faculty_recipients(user_ids):
     return users
 
 
+def _push_to_devices(user, devices, kind, title, body, data, channel_id):
+    """Send to these devices. Returns (sent, failed, invalid, last_error). Dead tokens are switched off."""
+    sent = failed = invalid = 0
+    last_error = ''
+    for device in devices:
+        log = PushLog(user=user, device=device, kind=kind, title=title, body=body, data=data or {})
+        try:
+            log.message_id = _send_one(device.token, title, body, data, channel_id) or ''
+            log.status = PushLog.Status.SENT
+            sent += 1
+        except TokenInvalid as error:
+            device.active = False
+            device.save(update_fields=['active', 'updated_at'])
+            log.status, log.error = PushLog.Status.FAILED, f'token no longer valid ({error})'
+            invalid += 1
+        except Exception as error:  # network, quota, bad credentials: logged, never raised to the caller
+            logger.warning('Push %s to user %s failed: %s', kind, user.pk, type(error).__name__)
+            log.status, log.error = PushLog.Status.FAILED, f'{type(error).__name__}: {error}'[:300]
+            last_error = log.error
+            failed += 1
+        log.save()
+    return sent, failed, invalid, last_error
+
+
+def deliver(user, *, kind, title, body, data=None, channel='timetable'):
+    """Push to one faculty user's phones. Returns (status, detail): status is 'sent', 'skipped' or 'failed'.
+
+    Never raises. 'failed' means worth trying again later (network, quota); everything final is 'sent' or 'skipped'."""
+    if not configured():
+        logger.warning('Push not configured (FIREBASE_CREDENTIALS_FILE is not set or the file is missing): %s skipped', kind)
+        return 'skipped', 'push not configured'
+    if user is None or not faculty_recipients([user.pk]).exists():
+        return 'skipped', 'push test mode, not the test user' if (getattr(settings, 'PUSH_TEST_USER_EMAIL', '') or '').strip() else 'no app account'
+    devices = list(DeviceToken.objects.filter(user=user, active=True))
+    if not devices:
+        PushLog.objects.create(user=user, kind=kind, title=title, body=body, data=data or {}, status=PushLog.Status.SKIPPED, error='no registered device')
+        return 'skipped', 'no app installed'
+    sent, failed, invalid, last_error = _push_to_devices(user, devices, kind, title, body, data, CHANNELS.get(channel, channel))
+    if sent:
+        return 'sent', f"sent to {sent} device{'s' if sent != 1 else ''}"
+    if failed:
+        return 'failed', last_error or 'push failed'
+    return 'skipped', 'app removed from the phone (token no longer valid)'
+
+
 def send_now(user_ids, *, kind, title, body, data=None, channel='timetable'):
     """Send to every active device of these faculty users. Returns {'sent', 'failed', 'skipped'}."""
     summary = {'sent': 0, 'failed': 0, 'skipped': 0}
@@ -86,23 +132,21 @@ def send_now(user_ids, *, kind, title, body, data=None, channel='timetable'):
                                    error='no registered device' if ready else 'push is not configured on this server')
             summary['skipped'] += 1
             continue
-        for device in devices:
-            log = PushLog(user=user, device=device, kind=kind, title=title, body=body, data=data or {})
-            try:
-                log.message_id = _send_one(device.token, title, body, data, channel_id) or ''
-                log.status = PushLog.Status.SENT
-                summary['sent'] += 1
-            except TokenInvalid as error:
-                device.active = False
-                device.save(update_fields=['active', 'updated_at'])
-                log.status, log.error = PushLog.Status.FAILED, f'token no longer valid ({error})'
-                summary['failed'] += 1
-            except Exception as error:  # network, quota, bad credentials: logged, never raised to the caller
-                logger.warning('Push %s to user %s failed: %s', kind, user.pk, type(error).__name__)
-                log.status, log.error = PushLog.Status.FAILED, f'{type(error).__name__}: {error}'[:300]
-                summary['failed'] += 1
-            log.save()
+        sent, failed, invalid, _ = _push_to_devices(user, devices, kind, title, body, data, channel_id)
+        summary['sent'] += sent
+        summary['failed'] += failed + invalid
     return summary
+
+
+def send_test(user, *, title, body, data=None, channel='changes'):
+    """A TEST push to any one user's own phones (an admin checking their phone, or a chosen faculty member).
+
+    Not limited to faculty or to PUSH_TEST_USER_EMAIL, because the person is picked on purpose. Returns a summary."""
+    if not configured():
+        return {'configured': False, 'devices': 0, 'sent': 0, 'failed': 0}
+    devices = list(DeviceToken.objects.filter(user=user, active=True))
+    sent, failed, invalid, _ = _push_to_devices(user, devices, 'test', title, body, data, CHANNELS.get(channel, channel))
+    return {'configured': True, 'devices': len(devices), 'sent': sent, 'failed': failed + invalid}
 
 
 def queue(user_ids, **message):

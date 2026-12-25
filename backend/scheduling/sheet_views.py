@@ -27,7 +27,9 @@ class PublishSheetDraft(_SuperAdminView):
     def post(self, request, version_id):
         chosen = request.data.get('faculty_ids')  # a list limits the mail to those faculty; missing means everyone
         ids = [str(item) for item in chosen] if isinstance(chosen, list) else None
-        return self.run(request, lambda: publish(version_id, request.user, request.data.get('email_faculty') is True, ids, request.data.get('include_empty') is True))
+        notify = request.data.get('notify_faculty', True) is not False  # push to changed faculty unless switched off
+        return self.run(request, lambda: publish(version_id, request.user, request.data.get('email_faculty') is True, ids,
+                                                 request.data.get('include_empty') is True, notify))
 
 
 class TestSheetEmail(_SuperAdminView):

@@ -51,10 +51,14 @@ def test_faculty_registers_refreshes_and_a_token_moves_to_the_new_account(live):
 
 
 @pytest.mark.django_db
-def test_only_faculty_accounts_and_valid_tokens(live):
+def test_any_signed_in_user_registers_but_only_faculty_get_faculty_pushes(live):
+    """Any signed-in user may register a phone (an admin, for TEST pushes); faculty pushes still go to faculty only."""
+    from push import services
     assert APIClient().post(URL, {'token': TOKEN}, format='json').status_code == 401
     admin = client_for(live['admin'])
-    assert admin.post(URL, {'token': TOKEN}, format='json').status_code == 403
+    assert admin.post(URL, {'token': TOKEN}, format='json').status_code == 201
+    assert not services.faculty_recipients([live['admin'].pk]).exists()
+    DeviceToken.objects.filter(token=TOKEN).delete()
     one = client_for(faculty_user(live['faculty'], 'one'))
     assert one.post(URL, {'token': 'short'}, format='json').status_code == 400
     assert one.post(URL, {'token': TOKEN, 'platform': 'windows'}, format='json').status_code == 400

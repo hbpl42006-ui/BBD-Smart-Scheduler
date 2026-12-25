@@ -2,12 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Notifications from 'expo-notifications';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
-import { AppState } from 'react-native';
-import { useMyPage, useMyTemporary } from '@/api/hooks';
+import { Alert, AppState } from 'react-native';
+import { UNREAD_UPDATES_KEY, UPDATES_KEY, useMyPage, useMyTemporary } from '@/api/hooks';
 import { useAuth } from '@/auth/AuthContext';
 import { api } from '@/lib/client';
 import {
-  configureForegroundDisplay, registerPushToken, requestPermission, scheduleClassReminders, setupChannels,
+  configureForegroundDisplay, permissionState, registerPushToken, requestPermission, scheduleClassReminders, setupChannels,
 } from '@/lib/notifications';
 import { readPrefs, usePrefs, writePrefs, type Prefs } from '@/lib/prefs';
 import { planReminders, reminderData, routeFor, voiceFromData } from '@/lib/reminderPlan';
@@ -49,9 +49,21 @@ export function useReminderSettings() {
   return { ...query, save: mutation.mutate, saving: mutation.isPending, saveError: mutation.error };
 }
 
-/** After sign in: channels, permission (asked once), push token, tap handling and foreground voice. */
+/** One line on why, before Android shows its own permission question. False when the person says not now. */
+function askWithReason(): Promise<boolean> {
+  return new Promise(resolve => {
+    Alert.alert('Allow notifications?', 'Get told at once when your timetable changes, and before each class.', [
+      { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Continue', onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) });
+  });
+}
+
+/** After sign in: channels, permission (asked once, with a reason), push token, tap handling and foreground voice.
+ * Saying no is fine: the Updates tab still lists every timetable change. */
 export function useNotificationSetup(active: boolean) {
   const router = useRouter();
+  const queries = useQueryClient();
   const lastResponse = Notifications.useLastNotificationResponse();
   const handled = useRef<string | null>(null);
 
@@ -64,13 +76,18 @@ export function useNotificationSetup(active: boolean) {
       const prefs = await readPrefs();
       if (!prefs.notificationsAsked) {
         await writePrefs({ notificationsAsked: true });
-        await requestPermission().catch(() => false);
+        const state = await permissionState().catch(() => 'undetermined');
+        if (state === 'undetermined' && !cancelled && (await askWithReason())) await requestPermission().catch(() => false);
       }
       if (!cancelled) await registerPushToken();
     })();
     const tokenSub = Notifications.addPushTokenListener(token => { void registerPushToken(String(token.data)); });
     // The phone's own reminder fired while the app is open: speak it (a server push is spoken by the background task).
     const receivedSub = Notifications.addNotificationReceivedListener(notification => {
+      if ((notification.request.content.data as Record<string, unknown> | undefined)?.type === 'timetable_changes') {
+        void queries.invalidateQueries({ queryKey: UPDATES_KEY }); // a change arrived while the app is open: refresh the badge
+        void queries.invalidateQueries({ queryKey: UNREAD_UPDATES_KEY });
+      }
       const data = reminderData(notification.request.content.data);
       if (!data || data.type !== 'class_reminder' || data.source !== 'phone') return;
       void readPrefs().then(prefs => {
@@ -78,7 +95,7 @@ export function useNotificationSetup(active: boolean) {
       });
     });
     return () => { cancelled = true; tokenSub.remove(); receivedSub.remove(); };
-  }, [active]);
+  }, [active, queries]);
 
   // A tapped notification opens the right screen once.
   useEffect(() => {

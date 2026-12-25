@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/client';
+import type { UpdatesPage } from '@/lib/changes';
 import type { BrowseKind, BrowseOptions, BrowseTimetable, BrowseWorkload, PageResponse, TemporaryResponse } from './types';
 
 // Only timetable data is cached on the device (no tokens), so the last timetable still shows offline.
@@ -45,3 +46,30 @@ export const useBrowseTimetable = (kind: BrowseKind, id: string | null) =>
   useQuery({ queryKey: ['browse-timetable', kind, id], enabled: !!id,
     queryFn: async () => (await api.get<BrowseTimetable>('/browse/timetable/', { params: { kind, id } })).data });
 export const CACHE_KEYS = ['cache:my-page', 'cache:my-temporary'];
+
+// Timetable change notices (the Updates tab). Read from the server each time; the server only returns my own.
+export const UPDATES_KEY = ['timetable-updates'];
+export const UNREAD_UPDATES_KEY = ['timetable-updates-unread'];
+
+export function useTimetableUpdates(enabled = true) {
+  return useQuery({ queryKey: UPDATES_KEY, enabled, queryFn: async () => (await api.get<UpdatesPage>('/notifications/?kind=timetable')).data });
+}
+
+export function useUnreadUpdates(enabled = true) {
+  return useQuery({
+    queryKey: UNREAD_UPDATES_KEY, enabled, refetchInterval: 5 * 60 * 1000,
+    queryFn: async () => (await api.get<{ count: number }>('/notifications/unread-count/?kind=timetable')).data.count,
+  });
+}
+
+export function useMarkUpdateRead() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => (await api.post(`/notifications/${id}/read/`)).data,
+    onMutate: id => {
+      client.setQueryData<UpdatesPage>(UPDATES_KEY, page => page && { ...page, results: page.results.map(item => item.id === id ? { ...item, is_read: true } : item) });
+      client.setQueryData<number>(UNREAD_UPDATES_KEY, count => Math.max((count ?? 1) - 1, 0));
+    },
+    onSettled: () => { void client.invalidateQueries({ queryKey: UNREAD_UPDATES_KEY }); },
+  });
+}

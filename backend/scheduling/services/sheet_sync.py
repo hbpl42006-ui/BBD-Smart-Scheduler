@@ -480,8 +480,11 @@ def sync(user):
             'can_publish': not problems and not clashes}
 
 
-def publish(version_id, user, email_faculty=False, faculty_ids=None, include_empty=False):
-    """Make a clean sheet-sync draft the live timetable."""
+def publish(version_id, user, email_faculty=False, faculty_ids=None, include_empty=False, notify_faculty=True):
+    """Make a clean sheet-sync draft the live timetable.
+
+    Faculty whose own week changed get a change notice (push when notify_faculty is on, and the Updates list in the app).
+    The timetable email (email_faculty) is separate and lists their changes at the top."""
     with transaction.atomic():
         draft = TimetableVersion.objects.select_for_update().select_related('timetable').filter(pk=version_id).first()
         try:
@@ -512,12 +515,12 @@ def publish(version_id, user, email_faculty=False, faculty_ids=None, include_emp
                 policy.save()
         record('TIMETABLE_PUBLISHED', user, timetable=draft.timetable, version=draft,
                entity_type='TimetableVersion', entity_id=draft.pk)
+        from push import change_notices
+        notices = change_notices.create(draft, live, actor=user, push=notify_faculty, email=False)  # before the mail, which lists them
         emailing = 0
         if email_faculty:
             emailing = faculty_mail.queue(draft, user, faculty_ids, include_empty)
-            from push import events as push_events
-            push_events.timetable_published(draft, faculty_ids)  # the same chosen faculty get a push (after commit)
-    return {'version_no': draft.version_no, 'emailing': emailing}
+    return {'version_no': draft.version_no, 'emailing': emailing, 'version_id': str(draft.pk), 'faculty_notified': len(notices)}
 
 
 def test_email(version_id, user, faculty_id=None):

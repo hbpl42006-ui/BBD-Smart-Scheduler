@@ -2,8 +2,7 @@
 
 GET /api/versions/<id>/entries/ returns every class of a version, so Faculty users get 403.
 GET /api/versions/<id>/faculty-timetable/ gives Faculty users only their own record (the My Faculty Timetable page).
-/room-allocation/ stays open for now because the Room Allocation page, which faculty can open, still uses it.
-The last test pins that, so closing it later is a deliberate change. Local test accounts only."""
+GET /api/versions/<id>/room-allocation/ (every room's classes) is staff only: Faculty get 403. Local test accounts only."""
 import pytest
 from rest_framework.test import APIClient
 
@@ -96,5 +95,11 @@ def test_staff_can_open_any_faculty_timetable(world, people, role_key):
 
 
 @pytest.mark.django_db
-def test_room_allocation_page_still_works_for_faculty(world, people):
-    assert client_for(people['faculty']).get(f"/api/versions/{world['version'].pk}/room-allocation/").status_code == 200
+def test_room_allocation_is_closed_for_faculty(world, people):
+    assert client_for(people['faculty']).get(f"/api/versions/{world['version'].pk}/room-allocation/").status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('role_key', ['super_admin', 'coordinator', 'academic_admin', 'dean', 'hod', 'viewer'])
+def test_room_allocation_unchanged_for_staff(world, people, role_key):
+    assert client_for(people[role_key]).get(f"/api/versions/{world['version'].pk}/room-allocation/").status_code == 200

@@ -1,5 +1,7 @@
-"""/api/me/devices/: a faculty member registers or removes the phone that should receive push notifications.
-/api/me/notification-settings/: class reminder choices, and a test reminder."""
+"""/api/me/devices/: a signed-in user registers or removes the phone that should receive push notifications.
+/api/me/notification-settings/: class reminder choices, and a test reminder (faculty only).
+/api/versions/<id>/change-preview/ and /change-notices/: who a Publish notifies, and how it went (staff only).
+/api/push/test/: a TEST push to my own phone, or (Super Admin) to one faculty member's phone."""
 from datetime import datetime
 
 from django.utils import timezone
@@ -9,8 +11,10 @@ from rest_framework.views import APIView
 
 from accounts.app_access import own_faculty
 from accounts.models import Role
+from faculty.models import Faculty
+from scheduling.models import TimetableVersion
 
-from . import reminders, services
+from . import change_notices, reminders, services
 from .models import DeviceToken, NotificationSettings
 
 
@@ -30,16 +34,12 @@ class MyDevices(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if (denied := _faculty_only(request)):
-            return denied
         rows = DeviceToken.objects.filter(user=request.user, active=True)
         return Response([{'id': str(d.pk), 'platform': d.platform, 'device_name': d.device_name, 'app_version': d.app_version,
                           'token_end': d.token[-6:], 'last_seen_at': d.last_seen_at.isoformat()} for d in rows])
 
     def post(self, request):
         """Register (or refresh) this phone. A token seen before on another account moves to this account."""
-        if (denied := _faculty_only(request)):
-            return denied
         token = _token(request)
         if not token:
             return Response({'token': 'A valid push token is required.'}, status=400)
@@ -53,8 +53,6 @@ class MyDevices(APIView):
 
     def delete(self, request):
         """Remove this phone (sign out). Only the caller's own token can be removed."""
-        if (denied := _faculty_only(request)):
-            return denied
         deleted, _ = DeviceToken.objects.filter(user=request.user, token=_token(request)).delete()
         return Response(status=204) if deleted else Response({'detail': 'This device is not registered to you.'}, status=404)
 
@@ -135,3 +133,80 @@ class TestReminder(APIView):
         data['test'] = 'true'
         summary = services.send_now([request.user.pk], kind='class_reminder', title='', body=body, data=data, channel='reminder')
         return Response({'title': title, 'body': body, 'data': data, 'configured': services.configured(), **summary})
+
+
+def _version_for(request, version_id):
+    if not change_notices.can_view(request.user):
+        return None, Response({'detail': 'Only staff can see who a Publish notifies.'}, status=403)
+    version = TimetableVersion.objects.filter(pk=version_id).select_related('timetable').first()
+    if version is None:
+        return None, Response({'detail': 'Timetable version not found.'}, status=404)
+    return version, None
+
+
+class ChangePreview(APIView):
+    """GET: before Publish, which faculty would get a change notice, with their changes."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, version_id):
+        version, problem = _version_for(request, version_id)
+        if problem:
+            return problem
+        if version.status == 'PUBLISHED':
+            return Response({'detail': 'This version is already published. See its change notices instead.'}, status=400)
+        return Response(change_notices.preview(version))
+
+
+class ChangeNoticeSummary(APIView):
+    """GET: after Publish, how the push and email went (sent, failed, no app, pending)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, version_id):
+        version, problem = _version_for(request, version_id)
+        if problem:
+            return problem
+        return Response(change_notices.summary(version))
+
+
+TEST_TITLE = 'TEST: Your timetable changed'
+
+
+def _sender_name(user):
+    return f'{user.first_name} {user.last_name}'.strip() or 'an admin'
+
+
+class PushTest(APIView):
+    """POST {}: a TEST push to my own phone. POST {"faculty_id"}: Super Admin only, to that faculty member's phone."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not change_notices.can_view(request.user):
+            return Response({'detail': 'Only staff can send a test notification.'}, status=403)
+        faculty_id = request.data.get('faculty_id')
+        target = request.user
+        if faculty_id:
+            if not (request.user.is_superuser or request.user.role == Role.SUPER_ADMIN):
+                return Response({'detail': 'Only a Super Admin can send a test to a faculty member.'}, status=403)
+            person = Faculty.objects.select_related('user').filter(pk=faculty_id).first()
+            if person is None or person.user is None or not DeviceToken.objects.filter(user=person.user, active=True).exists():
+                return Response({'detail': 'This faculty member has no phone registered for notifications.'}, status=400)
+            target = person.user
+        if not services.configured():
+            return Response({'detail': 'Push not configured on this server.', 'configured': False}, status=400)
+        if not DeviceToken.objects.filter(user=target, active=True).exists():
+            return Response({'detail': 'No phone is registered for your account. Sign in to the app on your phone first.'}, status=400)
+        body = f'TEST notification sent by {_sender_name(request.user)}. Nothing in the timetable changed.'
+        result = services.send_test(target, title=TEST_TITLE, body=body, data={'type': 'timetable_changes_test'})
+        return Response({'title': TEST_TITLE, 'body': body, **result})
+
+
+class PushTestFaculty(APIView):
+    """GET: faculty members with an active phone, for the Super Admin's "Send test to a faculty" list."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not (request.user.is_superuser or request.user.role == Role.SUPER_ADMIN):
+            return Response({'detail': 'Only a Super Admin can send a test to a faculty member.'}, status=403)
+        users = DeviceToken.objects.filter(active=True).values_list('user_id', flat=True)
+        people = Faculty.objects.filter(user_id__in=users, user__is_active=True).select_related('user').order_by('name')
+        return Response([{'id': str(person.pk), 'name': person.name or person.employee_code, 'employee_code': person.employee_code} for person in people])

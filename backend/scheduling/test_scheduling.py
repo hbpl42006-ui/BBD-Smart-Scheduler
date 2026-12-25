@@ -861,6 +861,9 @@ def _publish_through_lifecycle(client,data,version,django_capture_on_commit_call
     assert response.status_code==200;version.refresh_from_db();assert version.status=='PUBLISHED';return reviewer
 
 def _enable_faculty_channels(user):
+    # Official faculty mail goes to the Faculty record's email, never the login email (notifications.faculty_email_address).
+    faculty=getattr(user,'faculty_profile',None)
+    if faculty and not faculty.email: faculty.email=f'official-{user.email}';faculty.save(update_fields=['email'])
     user.whatsapp_number='+919876543210';user.save(update_fields=['whatsapp_number'])
     NotificationPreference.objects.update_or_create(user=user,defaults={'email_enabled':True,'whatsapp_enabled':True,'whatsapp_opt_in':True})
 
@@ -903,7 +906,7 @@ def test_publish_api_multiple_changes_are_one_faculty_notification(client,data,s
     _enable_faculty_channels(data['faculty'].user);settings.WHATSAPP_ENABLED=True
     with patch('notifications.services.send_delivery'),patch('notifications.services.send_whatsapp'):
         _publish_through_lifecycle(client,data,new,django_capture_on_commit_callbacks)
-    qs=_official_notifications(data['faculty'].user,'TIMETABLE_UPDATED');assert qs.count()==1;notification=qs.get();types={item['type'] for item in notification.metadata['changes']};assert types=={'CHANGED','REMOVED','ADDED'}
+    qs=_official_notifications(data['faculty'].user,'TIMETABLE_UPDATED');assert qs.count()==1;notification=qs.get();types={item['type'] for item in notification.metadata['changes']};assert types=={'MOVED','REMOVED','ADDED'}  # the new diff: same class at another time is a move
     assert NotificationDelivery.objects.filter(notification=notification,channel='EMAIL').count()==1 and NotificationDelivery.objects.filter(notification=notification,channel='WHATSAPP').count()==1
 
 @pytest.mark.parametrize(('old_has','new_has','expected'),[(False,True,'ADDED'),(True,False,'REMOVED')])

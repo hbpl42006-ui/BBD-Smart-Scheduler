@@ -266,7 +266,10 @@ def test_staff_without_a_faculty_record_have_no_personal_page_or_reminders(peopl
     client = client_for(people['coordinator'])
     assert client.get('/api/faculty-timetable-page/me/').status_code == 403
     assert client.get('/api/me/notification-settings/').status_code == 403
-    assert client.get('/api/me/devices/').status_code == 403
+    # A phone may be registered by any signed-in user (for TEST pushes), but faculty pushes never reach this account.
+    assert client.get('/api/me/devices/').status_code == 200
+    from push import services
+    assert not services.faculty_recipients([people['coordinator'].pk]).exists()
 
 
 @pytest.mark.django_db

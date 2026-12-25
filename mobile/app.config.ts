@@ -7,8 +7,10 @@ import type { ExpoConfig } from 'expo/config';
 const dev = process.env.APP_VARIANT === 'development';
 
 // Firebase config for push. Used only when the file is present, so a build without it still succeeds
-// (push registration then reports Firebase as not configured). The file is gitignored.
-const googleServicesFile = existsSync(join(__dirname, 'google-services.json')) ? './google-services.json' : undefined;
+// (push registration then reports Firebase as not configured). The file is gitignored, so an EAS cloud build gets it
+// from the EAS file environment variable GOOGLE_SERVICES_JSON (its value is the file's path on the build machine).
+const googleServicesFile = process.env.GOOGLE_SERVICES_JSON
+  ?? (existsSync(join(__dirname, 'google-services.json')) ? './google-services.json' : undefined);
 
 const config: ExpoConfig = {
   name: 'BBD Smart Scheduler',

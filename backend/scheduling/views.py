@@ -10,7 +10,7 @@ from scheduling.services.validation import validate_entry,validate_version
 from common.permissions import RolePermission
 from scheduling.services.audit import record
 from accounts.models import Role,User
-from notifications.services import notify,notify_published_diff
+from notifications.services import notify
 from faculty.models import Faculty
 from drf_spectacular.utils import extend_schema, inline_serializer
 from drf_spectacular.types import OpenApiTypes
@@ -274,6 +274,9 @@ class FacultyWeeklyTimetable(APIView):
         return Response(_faculty_weekly_payload(faculty, version))
 class RoomAllocation(SectionTimetable):
     def get(self,request,version_id):
+        # Every room's classes are everyone's timetable: staff only. Faculty see their own week elsewhere.
+        if getattr(request.user,'role',None)==Role.FACULTY and not request.user.is_superuser:
+            return Response({'detail':'Room allocation is for staff only.'},status=403)
         qs=ScheduleEntry.objects.filter(version_id=version_id).select_related('start_slot','room','section','course_offering__course');return Response({'version':version_id,'entries':ScheduleEntrySerializer(qs,many=True).data})
 class AvailableRooms(APIView):
     permission_classes=[IsAuthenticated]
@@ -364,6 +367,8 @@ class VersionLifecycle(APIView):
                 if version.status!='APPROVED': return Response({'detail':'Only approved versions can be published.'},400)
                 validation=_validation(version)
                 if not validation['valid']: return Response({'detail':'Timetable has blocking conflicts.','validation':validation},400)
+                from push import change_notices
+                previous_live=change_notices.previous_live(version)
                 previous_published=list(TimetableVersion.objects.filter(timetable=version.timetable,status='PUBLISHED').exclude(pk=version.pk))
                 for archived in previous_published:
                     archived.status='ARCHIVED'; archived.save(update_fields=['status','updated_at'])
@@ -371,10 +376,10 @@ class VersionLifecycle(APIView):
                 version.status='PUBLISHED';version.published_by=request.user;version.published_at=now;version.save(update_fields=['status','published_by','published_at','updated_at']);record('TIMETABLE_PUBLISHED',request.user,timetable=version.timetable,version=version,entity_type='TimetableVersion',entity_id=version.pk)
                 from scheduling.services import faculty_mail
                 mail_all=faculty_mail.automatic()
-                transaction.on_commit(lambda old=previous_published[0] if previous_published else None,new=version,actor=request.user,personal=not mail_all: notify_published_diff(old,new,actor,email=personal))
+                notify_faculty=request.data.get('notify_faculty',True) is not False  # the push; email follows FACULTY_PUBLISH_EMAIL as before
+                if previous_live: change_notices.create(version,previous_live,actor=request.user,push=notify_faculty,email=not mail_all)
+                else: transaction.on_commit(lambda new=version,actor=request.user,personal=not mail_all: change_notices.announce_first_publish(new,actor,email=personal))
                 if mail_all: faculty_mail.queue(version,request.user)
-                from push import events as push_events
-                push_events.timetable_published(version)
             else:return Response({'detail':'Unsupported lifecycle action.'},400)
         return Response(TimetableVersionSerializer(version).data)
 

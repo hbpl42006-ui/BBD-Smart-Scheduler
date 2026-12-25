@@ -73,10 +73,21 @@ def subject_for(version):
     return f'Your Timetable: {semester.name} {semester.session.name} (v{version.version_no})'
 
 
-def compose(version, person, pdf, summary):
-    """The mail for one person. `pdf` is None for someone with no classes. No code, phone or other personal data."""
+def changes_for(version, person):
+    """This person's own changes in this version (from the change notice made at Publish), or []."""
+    from push.models import TimetableChangeNotice
+    found = TimetableChangeNotice.objects.filter(version=version, faculty=person).values_list('changes', flat=True).first()
+    return found or []
+
+
+def compose(version, person, pdf, summary, changes=None):
+    """The mail for one person. `pdf` is None for someone with no classes. No code, phone or other personal data.
+
+    `changes` (their own timetable changes) are listed at the top under "What changed"."""
     semester = version.timetable.semester
     lines = [f'Dear {person.name},', '']
+    if changes:
+        lines += ['What changed:'] + [f'- {change["summary"]}' for change in changes] + ['']
     if pdf is None:
         lines.append(f'The {semester.name} {semester.session.name} timetable (version {version.version_no}) has been published. '
                      'No classes are allotted to you in it.')
@@ -162,7 +173,7 @@ def prepare(version, faculty_ids=None, include_empty=False, resend_all=False):
 def _send_one(version, row):
     person = row.faculty
     pdf, summary = pdf_for(version, person)
-    message = compose(version, person, pdf, summary)
+    message = compose(version, person, pdf, summary, changes_for(version, person))
     message.send(fail_silently=False)
 
 

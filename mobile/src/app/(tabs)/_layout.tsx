@@ -1,8 +1,9 @@
 import * as Haptics from 'expo-haptics';
 import { Tabs } from 'expo-router';
-import { CalendarDays, Home, PieChart, Search, User } from 'lucide-react-native';
+import { Bell, CalendarDays, Home, PieChart, Search, User } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ColorValue } from 'react-native';
+import { useUnreadUpdates } from '@/api/hooks';
 import { useAuth } from '@/auth/AuthContext';
 import { accessOf } from '@/lib/access';
 import { font } from '@/theme';
@@ -15,6 +16,7 @@ export default function TabsLayout() {
   // href null hides a tab; the server refuses the data anyway.
   const access = accessOf(useAuth().user);
   const personal = access.has_own_timetable ? undefined : null;
+  const unread = useUnreadUpdates(access.has_own_timetable).data ?? 0; // timetable changes not opened yet
   const icon = (Icon: typeof Home) => function TabIcon({ color, size }: { color: ColorValue; size: number }) { return <Icon color={String(color)} size={size} />; };
   return (
     <Tabs
@@ -32,6 +34,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: icon(Home), href: personal }} />
       <Tabs.Screen name="week" options={{ title: 'Week', tabBarIcon: icon(CalendarDays), href: personal }} />
       <Tabs.Screen name="workload" options={{ title: 'Workload', tabBarIcon: icon(PieChart), href: personal }} />
+      <Tabs.Screen name="updates" options={{ title: 'Updates', tabBarIcon: icon(Bell), href: personal, tabBarBadge: unread > 0 ? (unread > 9 ? '9+' : unread) : undefined, tabBarAccessibilityLabel: unread > 0 ? `Updates, ${unread} new` : 'Updates' }} />
       <Tabs.Screen name="browse" options={{ title: 'Browse', tabBarIcon: icon(Search), href: access.can_browse ? undefined : null }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: icon(User) }} />
     </Tabs>

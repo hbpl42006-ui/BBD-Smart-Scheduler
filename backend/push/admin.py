@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import DeviceToken, NotificationSettings, PushLog, ReminderLog
+from .models import DeviceToken, NotificationSettings, PushLog, ReminderLog, TimetableChangeNotice
 
 
 @admin.register(DeviceToken)
@@ -29,3 +29,11 @@ class ReminderLogAdmin(admin.ModelAdmin):
     list_display = ('created_at', 'user', 'kind', 'date', 'slot_start', 'title', 'sent', 'skipped', 'failed')
     list_filter = ('kind', 'date')
     search_fields = ('user__email', 'title')
+
+
+@admin.register(TimetableChangeNotice)
+class TimetableChangeNoticeAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'faculty_name', 'employee_code', 'version', 'push_status', 'push_detail', 'email_status', 'attempts', 'next_retry_at', 'last_error')
+    list_filter = ('push_status', 'email_status')
+    search_fields = ('faculty_name', 'employee_code')
+    readonly_fields = ('version', 'previous_version', 'faculty', 'user', 'notification', 'changes', 'created_by', 'created_at', 'updated_at', 'sent_at')

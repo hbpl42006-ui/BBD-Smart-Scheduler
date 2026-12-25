@@ -56,21 +56,31 @@ def notify(*,event_type,recipients,title,message,action_url='/my-timetable',meta
         pref=_preference(user)
         if not pref.in_app_enabled and not (email and pref.email_enabled): continue
         n=Notification.objects.create(recipient=user,actor=actor,event_type=event_type,title=title,message=message,action_url=action_url,metadata=metadata or {})
-        faculty_email = getattr(getattr(user, 'faculty_profile', None), 'email', None)
-        recipient_email = faculty_email or (None if getattr(user, 'faculty_profile', None) else user.email)
+        recipient_email = faculty_email_address(user)
         if email and pref.email_enabled and recipient_email:
             delivery=NotificationDelivery.objects.create(notification=n,channel='EMAIL',recipient_address=recipient_email)
             from django.db import transaction
             transaction.on_commit(lambda delivery=delivery: send_delivery(delivery))
-        if pref.whatsapp_enabled and pref.whatsapp_opt_in:
-            phone=_phone(getattr(user,'whatsapp_number',''))
-            delivery=NotificationDelivery.objects.create(notification=n,channel='WHATSAPP',recipient_address=phone or '')
-            from django.db import transaction
-            if not phone: delivery.status='SKIPPED';delivery.last_error='No valid opted-in WhatsApp number.';delivery.save(update_fields=['status','last_error','updated_at'])
-            elif not getattr(settings,'WHATSAPP_ENABLED',False): delivery.status='SKIPPED';delivery.last_error='WhatsApp is disabled.';delivery.save(update_fields=['status','last_error','updated_at'])
-            else: transaction.on_commit(lambda delivery=delivery: send_whatsapp(delivery))
+        queue_whatsapp(n,user,pref)
         created.append(n)
     return created
+
+def queue_whatsapp(n,user,pref=None):
+    """WhatsApp copy of a notification for a user who opted in; sent after the commit. Never raises."""
+    pref=pref or _preference(user)
+    if not (pref.whatsapp_enabled and pref.whatsapp_opt_in): return None
+    from django.db import transaction
+    phone=_phone(getattr(user,'whatsapp_number',''))
+    delivery=NotificationDelivery.objects.create(notification=n,channel='WHATSAPP',recipient_address=phone or '')
+    if not phone: delivery.status='SKIPPED';delivery.last_error='No valid opted-in WhatsApp number.';delivery.save(update_fields=['status','last_error','updated_at'])
+    elif not getattr(settings,'WHATSAPP_ENABLED',False): delivery.status='SKIPPED';delivery.last_error='WhatsApp is disabled.';delivery.save(update_fields=['status','last_error','updated_at'])
+    else: transaction.on_commit(lambda delivery=delivery: send_whatsapp(delivery))
+    return delivery
+
+def faculty_email_address(user):
+    """Where official faculty mail goes: the Faculty record's email. A linked faculty never falls back to the login email."""
+    faculty=getattr(user,'faculty_profile',None)
+    return (faculty.email or None) if faculty else user.email
 
 def notify_arrangement_event(arrangement, event, actor=None, old_substitute=None):
     """Create durable in-app/email notices without making delivery part of the write."""
@@ -128,6 +138,7 @@ def _entry_snapshot(entry):
     faculty=tuple(sorted(str(x) for x in entry.faculty_assignments.values_list('faculty_id',flat=True)))
     return {'section':str(entry.section_id),'course_offering':str(entry.course_offering_id),'course_code':entry.course_offering.course.code,'course_name':entry.course_offering.course.name,'weekday':entry.weekday,'start_slot':str(entry.start_slot_id),'start_label':entry.start_slot.label,'block_length':entry.block_length,'room':str(entry.room_id) if entry.room_id else None,'room_label':entry.room.code if entry.room else '','faculty':faculty}
 def publish_diff(old_version,new_version):
+    # Older diff, kept for reference only. Publish notifications use scheduling.services.change_diff (push.change_notices).
     old_entries=list(old_version.entries.select_related('course_offering__course','start_slot','room').prefetch_related('faculty_assignments')) if old_version else []
     new_entries=list(new_version.entries.select_related('course_offering__course','start_slot','room').prefetch_related('faculty_assignments'))
     # A section can contain multiple entries for the same course. Match the

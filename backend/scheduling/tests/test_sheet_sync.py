@@ -342,3 +342,18 @@ def test_add_missing_faculty_dry_run_commit_and_twice(data, monkeypatch):
     added = Faculty.objects.get(employee_code='8874015355')
     assert (added.name, added.email, added.active, added.department.code) == ('Dr. Gaurav Kant', '', True, 'CSE')
     assert Faculty.objects.get(employee_code='7571864656').name == 'Ms. Abha Verma'
+
+
+@pytest.mark.django_db
+def test_sheet_publish_uses_the_same_change_notices(data, django_capture_on_commit_callbacks):
+    """The Google Sheet Publish and the Versions page Publish share push.change_notices and the new diff."""
+    from push.models import TimetableChangeNotice
+    data['serve'](workbook({'D8': 'L/TB/XX/T-101'}))  # live has this class on Monday, first period
+    body = data['client'].post(URL).data
+    preview = data['client'].get(f"/api/versions/{body['version_id']}/change-preview/").json()
+    assert preview['faculty_count'] == 1 and preview['faculty'][0]['changes'][0]['type'] == 'MOVED'
+    with django_capture_on_commit_callbacks(execute=True):
+        response = data['client'].post(f"{URL}{body['version_id']}/publish/", {'notify_faculty': False}, format='json')
+    assert response.status_code == 200 and response.data['faculty_notified'] == 1
+    notice = TimetableChangeNotice.objects.get()
+    assert notice.push_status == 'skipped' and notice.push_detail and notice.changes[0]['type'] == 'MOVED'

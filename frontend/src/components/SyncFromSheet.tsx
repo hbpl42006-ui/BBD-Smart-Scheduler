@@ -5,6 +5,7 @@ import { BroadcastOptions, broadcastOptions } from '@/lib/api/broadcasts';
 import axios from 'axios';
 import { Button } from '@/components/ui/button';
 import { apiClient } from '@/lib/api/client';
+import { ChangeNoticePanel, ChangeNoticeResult } from '@/components/ChangeNoticePanel';
 
 type Problem = { sheet: string; cell: string; value: string; message: string };
 type Clash = { type: string; name: string; day: string; classes: { section: string; cell: string; time: string; subject: string; faculty_source: string }[] };
@@ -28,6 +29,8 @@ export function SyncFromSheet() {
   const [done, setDone] = useState('');
   const [busy, setBusy] = useState('');
   const [emailFaculty, setEmailFaculty] = useState(false);
+  const [notifyFaculty, setNotifyFaculty] = useState(true);
+  const [published, setPublished] = useState('');
   const [changes, setChanges] = useState<Change[]>();
   const [everyone, setEveryone] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
@@ -38,7 +41,7 @@ export function SyncFromSheet() {
   const toggle = (id: string) => setChosen(list => list.includes(id) ? list.filter(item => item !== id) : [...list, id]);
 
   async function sync() {
-    setBusy('sync'); setError(''); setDone(''); setReport(undefined); setChanges(undefined); setEmailFaculty(false); setEveryone(true); setChosen([]);
+    setBusy('sync'); setError(''); setDone(''); setReport(undefined); setChanges(undefined); setEmailFaculty(false); setNotifyFaculty(true); setPublished(''); setEveryone(true); setChosen([]);
     broadcastOptions().then(options => setPeople(options.faculty)).catch(() => undefined);
     try {
       const { data } = await apiClient.post<Report>('/timetable/sync-sheet/');
@@ -50,11 +53,12 @@ export function SyncFromSheet() {
 
   async function publish() {
     if (emailFaculty && !everyone && chosen.length === 0) { setError('Select at least one faculty to email, or choose All faculty.'); return; }
-    if (!report || !window.confirm(`Publish draft v${report.version_no}? It replaces live v${report.live_version_no}.${emailFaculty ? ` ${count} faculty will get an email.` : ' No email will be sent.'}`)) return;
+    if (!report || !window.confirm(`Publish draft v${report.version_no}? It replaces live v${report.live_version_no}.${emailFaculty ? ` ${count} faculty will get an email.` : ' No email will be sent.'}${notifyFaculty ? ' Faculty whose timetable changed get a push.' : ' No push (silent).'}`)) return;
     setBusy('publish'); setError('');
     try {
-      const { data } = await apiClient.post<{ emailing: number }>(`/timetable/sync-sheet/${report.version_id}/publish/`, { email_faculty: emailFaculty, ...(emailFaculty && !everyone ? { faculty_ids: chosen } : {}) });
+      const { data } = await apiClient.post<{ emailing: number }>(`/timetable/sync-sheet/${report.version_id}/publish/`, { email_faculty: emailFaculty, notify_faculty: notifyFaculty, ...(emailFaculty && !everyone ? { faculty_ids: chosen } : {}) });
       setDone(`Version ${report.version_no} is now live.${data.emailing ? ` Sending ${data.emailing} emails; this takes a few minutes.` : ''}`);
+      setPublished(report.version_id);
       setReport(undefined);
     } catch (reason) { setError(message(reason)); }
     setBusy('');
@@ -90,6 +94,7 @@ export function SyncFromSheet() {
     </div>
     {error && <p className="rounded-lg bg-red-50 p-3 text-red-700" role="alert">{error}</p>}
     {done && <p className="rounded-lg bg-green-50 p-3 text-green-800" role="status">{done}</p>}
+    {published && <ChangeNoticeResult versionId={published} />}
     {report && <div className="space-y-3" role="status">
       <p><b>Draft v{report.version_no}</b> compared with live v{report.live_version_no}: {report.entries} classes and {report.library_periods} library periods.</p>
       <p>{report.diff.unchanged} unchanged, {report.diff.room_changed} moved to another room, {report.diff.removed} removed, {report.diff.added} added ({report.diff.sections_changed.length} sections changed).</p>
@@ -138,6 +143,7 @@ export function SyncFromSheet() {
           <p className="text-xs text-slate-500">{chosen.length} selected</p>
         </>}
       </div>}
+      <ChangeNoticePanel versionId={report.version_id} notify={notifyFaculty} onNotifyChange={setNotifyFaculty} superAdmin />
       <div className="flex flex-wrap items-center gap-3">
         <Button disabled={!report.can_publish || !!busy} onClick={publish}>{busy === 'publish' ? 'Publishing…' : 'Publish'}</Button>
         {!report.can_publish && <span className="text-slate-500">Fix the sheet and sync again to publish.</span>}

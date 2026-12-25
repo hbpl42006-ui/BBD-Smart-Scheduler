@@ -93,3 +93,44 @@ class ReminderLog(models.Model):
     class Meta:
         ordering = ['-created_at']
         constraints = [models.UniqueConstraint(fields=['user', 'kind', 'date', 'slot_start'], name='one_reminder_per_class')]
+
+
+class TimetableChangeNotice(models.Model):
+    """One row per (published version, faculty) whose own week changed. It is what stops a second push or email.
+
+    Push and email have their own status. The every-minute job sends what is pending or failed and due, with backoff."""
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        SENDING = 'sending', 'Sending'
+        SENT = 'sent', 'Sent'
+        FAILED = 'failed', 'Failed'
+        SKIPPED = 'skipped', 'Skipped'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey('scheduling.TimetableVersion', on_delete=models.CASCADE, related_name='change_notices')
+    previous_version = models.ForeignKey('scheduling.TimetableVersion', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    faculty = models.ForeignKey('faculty.Faculty', on_delete=models.CASCADE, related_name='change_notices')
+    employee_code = models.CharField(max_length=50)
+    faculty_name = models.CharField(max_length=255, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='change_notices')
+    notification = models.ForeignKey('notifications.Notification', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    changes = models.JSONField(default=list, blank=True)
+    push_status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    push_detail = models.CharField(max_length=120, blank=True)  # 'sent to 1 device', 'no app installed', 'push not configured'
+    email_status = models.CharField(max_length=10, choices=Status.choices, default=Status.SKIPPED)
+    email_detail = models.CharField(max_length=120, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)  # empty: nothing more to try
+    sending_since = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True)  # short, never a token or a key
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(fields=['version', 'faculty'], name='one_change_notice_per_faculty_version')]
+
+    def __str__(self):
+        return f'{self.faculty_name or self.employee_code} v{getattr(self.version, "version_no", "?")}'

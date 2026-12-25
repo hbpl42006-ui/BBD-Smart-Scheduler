@@ -19,6 +19,9 @@ const TOKEN_KEY = 'push_token';
 const STATUS_KEY = 'push_status';
 const SIGNATURE_KEY = 'reminder_signature';
 const SERVER_DEFAULT_REMINDER_CHANNEL = 'class-reminders-v1';
+/** Timetable change notices from the server. A NEW id (high importance); the old 'Timetable updates' channel stays as it is,
+ * because Android never lets an app change a channel's importance after it is made. */
+export const CHANGES_CHANNEL = 'timetable_changes';
 
 export type PushStatus = 'registered' | 'no-permission' | 'no-firebase' | 'offline' | 'error' | 'unknown';
 
@@ -66,6 +69,10 @@ export async function setupChannels() {
   await Notifications.setNotificationChannelAsync(TIMETABLE_CHANNEL, {
     name: 'Timetable updates', description: 'A new timetable or a temporary change to your classes.',
     importance: AndroidImportance.DEFAULT,
+  });
+  await Notifications.setNotificationChannelAsync(CHANGES_CHANNEL, {
+    name: 'Timetable changes', description: 'Your own classes moved, changed room, or were added or removed.',
+    importance: AndroidImportance.HIGH, vibrationPattern: [0, 250, 150, 250], lockscreenVisibility: AndroidNotificationVisibility.PUBLIC,
   });
   await Notifications.setNotificationChannelAsync(SERVER_DEFAULT_REMINDER_CHANNEL, {
     name: 'Class reminders', importance: AndroidImportance.HIGH, vibrationPattern: [0, 250, 150, 250],
