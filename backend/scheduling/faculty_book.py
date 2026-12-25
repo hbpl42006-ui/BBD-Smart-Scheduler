@@ -13,9 +13,8 @@ from common.models import TimeSlot
 from faculty.models import Faculty
 from faculty.workload import slot_duration_minutes
 from scheduling.models import ScheduleEntry, TimetableVersion
-from django.utils import timezone
 
-from common.timefmt import fmt_range, fmt_time, short_range
+from common.timefmt import fmt_range, fmt_time, generated_stamp, short_range
 from scheduling.signoff import all_heads, dean, heads_for_sections
 from scheduling.timetable_book import (DAYS, GREY, PAGE_W, YELLOW, _Canvas, _allowed_sections, _build_pdf, _subject,
                                        draw_signoff, pdf_response, resolve_version, version_label)
@@ -258,7 +257,7 @@ def build_faculty_book(allowed_sections, include_empty=False, version=None, info
     labels = [version_label(item) for item in versions]
     if info is not None:
         info['labels'] = labels
-    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {timezone.localtime():%d %b %Y} {fmt_time(timezone.localtime().time())}"
+    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {generated_stamp()}"
     departments = set(allowed_sections.values_list('program__department_id', flat=True))
 
     by_faculty = defaultdict(list)
@@ -272,7 +271,8 @@ def build_faculty_book(allowed_sections, include_empty=False, version=None, info
 
     wanted = Faculty.objects.filter(active=True, department_id__in=departments)
     if only is not None:
-        wanted = wanted.filter(pk__in=list(only))
+        # One named person (own page, own PDF, own mail): callers already chose them, so an inactive record still gets a page.
+        wanted = Faculty.objects.filter(department_id__in=departments, pk__in=list(only))
     people = [f for f in wanted.select_related('department__institution') if by_faculty.get(f.pk) or include_empty]
     people.sort(key=sort_key)
     if not people:

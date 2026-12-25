@@ -2,8 +2,23 @@
 
 Only for display. Times are stored and calculated as normal time values and are never changed here."""
 import re
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.utils import timezone
 
 _CLOCK = re.compile(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?![\d:])')
+
+
+def academic_now():
+    """Now on the university clock (ACADEMIC_TIME_ZONE, India). TIME_ZONE stays UTC, so timezone.localtime() would show UTC."""
+    return timezone.localtime(timezone.now(), ZoneInfo(getattr(settings, 'ACADEMIC_TIME_ZONE', 'Asia/Kolkata')))
+
+
+def generated_stamp():
+    """'25 Dec 2026 1:43 PM' in India time, for the 'Generated' footer of every PDF."""
+    now = academic_now()
+    return f'{now:%d %b %Y} {fmt_time(now.time())}'
 
 
 def fmt_time(value):

@@ -26,7 +26,7 @@ from scheduling.models import (ScheduleEntry, ScheduleEntryFaculty, TemporarySch
 from scheduling.services import faculty_mail
 from scheduling.services.audit import record
 from scheduling.training_schedules import room_key
-from common.timefmt import fmt_time
+from common.timefmt import academic_now, fmt_time
 
 MAX_BYTES = 20 * 1024 * 1024
 SOURCE = 'google-sheet'
@@ -467,7 +467,7 @@ def sync(user):
                metadata={'problems': len(problems), 'clashes': len(clashes)})
 
     ending_plans = TemporarySchedulePlan.objects.filter(
-        base_timetable_version=live, status='PUBLISHED', end_date__gte=timezone.localdate()).count()
+        base_timetable_version=live, status='PUBLISHED', end_date__gte=academic_now().date()).count()
     return {'version_id': str(draft.pk), 'version_no': draft.version_no, 'live_version_no': live.version_no,
             'entries': len(cells), 'library_periods': len(reserved), 'problems': problems, 'clashes': clashes,
             'diff': diff_versions(live, draft), 'running_temporary_plans': ending_plans,

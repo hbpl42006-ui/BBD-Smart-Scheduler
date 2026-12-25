@@ -63,7 +63,11 @@ class VersionList(APIView):
         return Response(TimetableVersionSerializer(version).data,status=201)
 class EntryList(APIView):
     permission_classes=[IsAuthenticated]
-    def get(self,request,version_id): return Response(ScheduleEntrySerializer(ScheduleEntry.objects.filter(version_id=version_id).select_related('course_offering__course','section','room','start_slot'),many=True).data)
+    def get(self,request,version_id):
+        # Every entry of a version is everyone's timetable. Faculty read their own week from /api/me/faculty-timetable/.
+        if getattr(request.user,'role',None)==Role.FACULTY and not request.user.is_superuser:
+            return Response({'detail':'You do not have permission to view all timetable entries.'},403)
+        return Response(ScheduleEntrySerializer(ScheduleEntry.objects.filter(version_id=version_id).select_related('course_offering__course','section','room','start_slot'),many=True).data)
     def post(self,request,version_id):
         if not RolePermission().has_permission(request,self): return Response({'detail':'Permission denied'},403)
         version=TimetableVersion.objects.get(pk=version_id)
@@ -162,7 +166,14 @@ class SectionTimetable(APIView):
         qs=ScheduleEntry.objects.filter(version_id=version_id,section_id=section_id).select_related('start_slot','room','course_offering__course').prefetch_related('faculty_assignments__faculty__user');return Response({'version':version_id,'entries':ScheduleEntrySerializer(qs,many=True).data})
 class FacultyTimetable(SectionTimetable):
     def get(self,request,version_id):
-        qs=ScheduleEntry.objects.filter(version_id=version_id,faculty_assignments__faculty_id=request.query_params.get('faculty')).distinct().select_related('start_slot','room','course_offering__course');return Response({'version':version_id,'entries':ScheduleEntrySerializer(qs,many=True).data})
+        faculty_id=request.query_params.get('faculty')
+        if getattr(request.user,'role',None)==Role.FACULTY and not request.user.is_superuser:
+            # Faculty see only their own timetable, whatever id is asked for.
+            own=getattr(request.user,'faculty_profile',None)
+            if own is None:return Response({'code':'FACULTY_PROFILE_NOT_LINKED','detail':'Your account is not linked to a faculty record.'},status=404)
+            if faculty_id and str(faculty_id)!=str(own.pk):return Response({'detail':'You can only open your own timetable.'},status=403)
+            faculty_id=own.pk
+        qs=ScheduleEntry.objects.filter(version_id=version_id,faculty_assignments__faculty_id=faculty_id).distinct().select_related('start_slot','room','course_offering__course');return Response({'version':version_id,'entries':ScheduleEntrySerializer(qs,many=True).data})
 
 def _faculty_weekly_payload(faculty, version):
     timetable = version.timetable

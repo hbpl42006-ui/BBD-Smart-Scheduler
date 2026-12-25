@@ -4,7 +4,6 @@ from collections import defaultdict
 
 from django.core.exceptions import ValidationError
 from django.http import HttpResponse
-from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -13,7 +12,7 @@ from academics.models import CourseOffering, Section, Semester
 from accounts.models import Role
 from common.models import TimeSlot
 from scheduling.models import ScheduleEntry, TimetableSourceReservation, TimetableVersion
-from common.timefmt import fmt_time, short_range
+from common.timefmt import fmt_time, generated_stamp, short_range
 from scheduling.signoff import section_signoff
 from scheduling.section_timetables import _coordinator, _managed_sections, _valid_manager_scope
 
@@ -370,7 +369,7 @@ def build_timetable_book(sections, version=None, trainings=None, info=None):
     labels = [version_label(item) for item in versions.values()]
     if info is not None:
         info['labels'] = labels
-    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {timezone.localtime():%d %b %Y} {fmt_time(timezone.localtime().time())}"
+    footer = f"Source: {', '.join(labels)} | {semester.name} {semester.session.name} | Generated {generated_stamp()}"
 
     sections = list(sections.filter(semester=semester).select_related(
         'program__department__institution', 'semester__session', 'coordinator',
