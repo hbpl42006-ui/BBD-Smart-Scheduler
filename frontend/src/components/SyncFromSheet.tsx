@@ -12,10 +12,13 @@ type Clash = { type: string; name: string; day: string; classes: { section: stri
 type Mismatch = { section: string; subject: string; database: string[]; sheet: string; status: string; can_apply: boolean };
 type Unmatched = { name: string; classes: number; cells: string[]; suggestion: string };
 type Change = { section: string; subject: string; from: string[]; to: string[] };
+type Combined = { faculty: string; day: string; time: string; subject: string; sections: string[]; cells: string[] };
+type UnknownInitial = { initial: string; cells: number; examples: string[] };
 type Report = {
   version_id: string; version_no: number; live_version_no: number; entries: number; library_periods: number;
   problems: Problem[]; clashes: Clash[]; can_publish: boolean; mismatches: Mismatch[]; unmatched_faculty: Unmatched[]; external_trainers: { name: string; classes: number }[]; running_temporary_plans: number;
   faculty_to_email: number; email_configured: boolean; email_by_default: boolean;
+  combined_classes?: Combined[]; unknown_initials?: UnknownInitial[];
   diff: { unchanged: number; room_changed: number; removed: number; added: number; sections_changed: string[] };
 };
 
@@ -108,6 +111,14 @@ export function SyncFromSheet() {
         <b>{report.clashes.length} clashes</b>
         <ul className="ml-4 list-disc">{report.clashes.map((clash, index) => <li key={index}>{clash.type} {clash.name}, {clash.day}: {clash.classes.map(item => `${item.section} ${item.subject} ${item.time} (${item.cell}, faculty from ${item.faculty_source})`).join(' and ')}</li>)}</ul>
       </div>}
+      {(report.unknown_initials?.length ?? 0) > 0 && <div className="rounded-lg bg-red-50 p-3 text-red-700">
+        <b>Initials not found in the Faculty table: {report.unknown_initials!.length}</b> (those cells get no faculty; nobody is guessed from the course list)
+        <ul className="ml-4 list-disc">{report.unknown_initials!.map(item => <li key={item.initial}>initial not found: <b>{item.initial}</b> in {item.cells} cell{item.cells === 1 ? '' : 's'} ({item.examples.join(', ')}). Add these initials to the right Faculty record, or fix the sheet.</li>)}</ul>
+      </div>}
+      {(report.combined_classes?.length ?? 0) > 0 && <details className="rounded-lg bg-green-50 p-3 text-green-900">
+        <summary className="cursor-pointer"><b>{report.combined_classes!.length} combined classes</b> (same faculty, same subject, several sections in one slot): allowed, counted once in workload</summary>
+        <ul className="ml-4 mt-1 list-disc">{report.combined_classes!.map((item, index) => <li key={index}>{item.faculty}: {item.subject}, {item.day} {item.time}, sections {item.sections.join(', ')}</li>)}</ul>
+      </details>}
       {report.external_trainers.length > 0 && <p className="text-slate-600">External trainers: {report.external_trainers.map(item => `${item.name.split(' ')[0]} (${item.classes} classes)`).join(', ')}</p>}
       {report.unmatched_faculty.length > 0 && <div className="max-h-48 overflow-auto rounded-lg bg-amber-50 p-3 text-amber-900">
         <b>{report.unmatched_faculty.length} faculty names in the sheet are not in the Faculty table</b> (those classes have no faculty in the draft; nobody is guessed)

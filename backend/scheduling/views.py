@@ -182,6 +182,8 @@ def _faculty_weekly_payload(faculty, version):
                                      'section__semester', 'course_offering__course')
           .prefetch_related('faculty_assignments__faculty__user'))
     entries = list(qs)
+    from scheduling.services import combined_classes
+    once = [group[0] for group in combined_classes.group(entries)]  # a combined class counts once in the summary
     entry_data = ScheduleEntrySerializer(entries, many=True).data
     for item, entry in zip(entry_data, entries):
         item.update({
@@ -200,7 +202,7 @@ def _faculty_weekly_payload(faculty, version):
               'is_break': slot.is_break} for slot in slot_qs]
     faculty_name = (f'{faculty.user.first_name} {faculty.user.last_name}'.strip()
                     if faculty.user else '') or faculty.name or faculty.initials or faculty.employee_code
-    total_periods = sum(entry.block_length for entry in entries)
+    total_periods = sum(entry.block_length for entry in once)
     return {
         'faculty': {'id': str(faculty.id), 'name': faculty_name,
                     'employee_code': faculty.employee_code, 'department': faculty.department.name},
@@ -208,13 +210,13 @@ def _faculty_weekly_payload(faculty, version):
                       'academic_session': timetable.academic_session.name, 'semester': timetable.semester.name},
         'version': {'id': str(version.id), 'version_no': version.version_no, 'status': version.status},
         'time_slots': slots, 'entries': entry_data,
-        'summary': {'total_periods': total_periods, 'entry_count': len(entry_data),
-                    'lecture_periods': sum(entry.block_length for entry in entries if entry.entry_type == 'LECTURE'),
-                    'practical_periods': sum(entry.block_length for entry in entries if entry.entry_type == 'PRACTICAL'),
+        'summary': {'total_periods': total_periods, 'entry_count': len(once),
+                    'lecture_periods': sum(entry.block_length for entry in once if entry.entry_type == 'LECTURE'),
+                    'practical_periods': sum(entry.block_length for entry in once if entry.entry_type == 'PRACTICAL'),
                     'course_count': len({str(entry.course_offering.course_id) for entry in entries}),
                     'section_count': len({str(entry.section_id) for entry in entries}),
-                    'online_periods': sum(entry.block_length for entry in entries if entry.delivery_mode == 'ONLINE'),
-                    'offline_periods': sum(entry.block_length for entry in entries if entry.delivery_mode == 'OFFLINE')},
+                    'online_periods': sum(entry.block_length for entry in once if entry.delivery_mode == 'ONLINE'),
+                    'offline_periods': sum(entry.block_length for entry in once if entry.delivery_mode == 'OFFLINE')},
     }
 
 def _published_version_for_faculty(faculty):

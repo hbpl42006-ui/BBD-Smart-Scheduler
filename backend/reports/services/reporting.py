@@ -76,13 +76,18 @@ def faculty_workload(request):
     if request.user.role == 'FACULTY' and getattr(request.user, 'faculty_profile', None): request = _with_query(request, faculty=str(request.user.faculty_profile.pk))
     from faculty.workload import faculty_load_from_slots, format_hours, workload_limits_by_faculty, workload_limits_by_version, effective_workload_limits
     version = _version(request); grouped = defaultdict(lambda: {'assigned_courses': set(), 'sections': set(), 'lecture_periods': 0, 'practical_periods': 0, 'total_scheduled_periods': 0, 'day_slots': defaultdict(list), 'lecture_minutes': 0, 'practical_minutes': 0, 'total_minutes': 0}); faculty_schedule = defaultdict(lambda: defaultdict(list)); calendar_by_template = {}
+    from scheduling.services import combined_classes
+    counted_once = set()
     if version:
         for entry in _entries(request, version):
             calendar = calendar_by_template.setdefault(entry.start_slot.template_id, list(TimeSlot.objects.filter(template_id=entry.start_slot.template_id).order_by('order')))
             position = next((index for index, slot in enumerate(calendar) if slot.pk == entry.start_slot_id), -1)
             occupied = calendar[position:position + entry.block_length] if position >= 0 else []
             for assignment in entry.faculty_assignments.all():
-                row = grouped[assignment.faculty_id]; row['assigned_courses'].add(entry.course_offering.course.code); row['sections'].add(str(entry.section)); row['total_scheduled_periods'] += entry.block_length
+                row = grouped[assignment.faculty_id]; row['assigned_courses'].add(entry.course_offering.course.code); row['sections'].add(str(entry.section))
+                marker = (assignment.faculty_id, combined_classes.key(entry))
+                if marker in counted_once: continue  # a combined class (same subject, several sections, one slot) counts once
+                counted_once.add(marker); row['total_scheduled_periods'] += entry.block_length
                 teaching_slots = [slot for slot in occupied if not slot.is_break]
                 minutes = sum((slot.end_time.hour * 60 + slot.end_time.minute) - (slot.start_time.hour * 60 + slot.start_time.minute) for slot in teaching_slots)
                 row['day_slots'][entry.weekday].extend(teaching_slots)

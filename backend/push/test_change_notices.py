@@ -538,3 +538,13 @@ def test_change_email_lists_what_changed_on_top_of_the_pdf_mail(tt, fcm):
     message = timetable_mail.compose(tt['new'], f, None, None, timetable_mail.changes_for(tt['new'], f))
     assert 'What changed:' in message.body and 'TB A moved Fri 9-10 to Mon 2-3' in message.body
     assert message.body.index('What changed:') < message.body.index('has been published')
+
+
+@pytest.mark.django_db
+def test_combined_class_is_one_class_in_the_diff(tt):
+    f = person(tt, 'E1', 'Asha One')
+    for version, day in ((tt['old'], 0), (tt['new'], 2)):
+        put(tt, version, f, day, 0)                          # TB to section A
+        put(tt, version, f, day, 0, offering=tt['dc_b'])     # the same subject to section B, same slot
+    [change] = changes_for(tt, f)
+    assert change['type'] == 'MOVED' and change['old']['section'] == 'A, B' and change['new']['day_short'] == 'Wed'

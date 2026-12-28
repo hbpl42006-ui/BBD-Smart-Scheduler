@@ -41,19 +41,22 @@ export function classesForDay(page: Page, dayIndex: number): ClassItem[] {
     const last = page.slots[Math.min(cell.slot_index + cell.span - 1, page.slots.length - 1)];
     const groups = new Map<string, ClassItem>();
     for (const item of cell.items) {
-      const section = formatSection(item.section);
+      // A combined class comes as one item with "CS 2A, CS 2B" and possibly "515, Lab515".
+      const sections = item.section.split(/,\s*/).filter(Boolean).map(formatSection);
+      const rooms = item.room.split(/,\s*/).filter(Boolean);
+      const section = sections[0] ?? formatSection(item.section);
       const id = `${item.code}|${item.type}`;
       const existing = groups.get(id);
       if (existing) {
-        if (!existing.sections.includes(section)) existing.sections.push(section);
-        if (!existing.rooms.includes(item.room)) existing.rooms.push(item.room);
+        for (const name of sections) if (!existing.sections.includes(name)) existing.sections.push(name);
+        for (const room of rooms) if (!existing.rooms.includes(room)) existing.rooms.push(room);
         continue;
       }
       groups.set(id, {
         key: `${dayIndex}-${cell.slot_index}-${id}`, dayIndex, slotIndex: cell.slot_index, span: cell.span,
         start: first?.start ?? '', end: last?.end ?? '',
-        sections: [section], code: item.code, subject: item.subject, type: item.type,
-        rooms: [item.room], online: item.room.toUpperCase() === 'ONLINE', labRoom: isLabRoom(item.room), periods: item.periods, marker: item.marker,
+        sections: sections.length ? sections : [section], code: item.code, subject: item.subject, type: item.type,
+        rooms: rooms.length ? rooms : [item.room], online: item.room.toUpperCase() === 'ONLINE', labRoom: isLabRoom(rooms[0] ?? item.room), periods: item.periods, marker: item.marker,
       });
     }
     out.push(...groups.values());

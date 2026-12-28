@@ -5,6 +5,7 @@ Rules:
   skipped and listed in `skipped_no_code`; it is never matched by id, name or initials.
 - A class is one timetable entry; a 2 hour practical (block of 2) is one class. Back to back pieces of the same class
   (same day, section, subject and room) are joined, so splitting a block into two rows is not a change.
+- A combined class (same subject to several sections in the same slot) is one class with all its sections.
 - Classes are compared by day, start and end time, section, subject and room. Row order, entry ids, slot templates
   and spelling of codes (case, spaces) do not matter. Room aliases such as 515 and Lab515 are the same room.
 - Library periods are not classes. Training plans and date range changes live in other tables, so they never appear.
@@ -68,6 +69,24 @@ def _class(entry):
     }
 
 
+def _join_combined(classes):
+    """One person, same subject, same time, several sections: one combined class with all sections and rooms."""
+    merged = {}
+    for item in classes:
+        key = (item['_k']['day'], item['_k']['start'], item['_k']['end'], item['_k']['course'], item['class_type'])
+        found = merged.get(key)
+        if found is None:
+            merged[key] = item
+            continue
+        sections = sorted(set(found['section'].split(', ')) | {item['section']})
+        rooms = sorted(set(found['room'].split(', ')) | {item['room']})
+        found['section'] = ', '.join(sections)
+        found['room'] = found['room_label'] = ', '.join(rooms)
+        found['_k']['section'] = ' + '.join(sorted(_plain(name) for name in sections))
+        found['_k']['room'] = ' + '.join(sorted({room_key(room) for room in rooms}))
+    return list(merged.values())
+
+
 def _join_back_to_back(classes):
     """Two rows of the same class that touch (one ends when the next starts) are one class."""
     joined = []
@@ -98,7 +117,7 @@ def classes_by_faculty(version):
         for link in entry.faculty_assignments.all():
             people[link.faculty_id] = link.faculty
             found[link.faculty_id].append(_class(entry))
-    return {people[pk]: _join_back_to_back(items) for pk, items in found.items()}
+    return {people[pk]: _join_back_to_back(_join_combined(items)) for pk, items in found.items()}
 
 
 def public(item):

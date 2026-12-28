@@ -23,6 +23,7 @@ from accounts.models import Role
 from common.models import TimeSlot
 from faculty.models import Faculty
 from faculty.workload import format_hours
+from scheduling.services import combined_classes
 from scheduling.models import ScheduleEntry
 from scheduling.services.sheet_sync import live_version
 from scheduling.timetable_book import version_label
@@ -226,8 +227,9 @@ class BrowseWorkload(APIView):
         if version:
             entries = list(ScheduleEntry.objects.filter(version=version, weekday__in=WORKING_DAYS, faculty_assignments__faculty__in=people)
                            .exclude(entry_type=ScheduleEntry.EntryType.LIBRARY)
-                           .select_related('start_slot', 'section').prefetch_related('faculty_assignments').distinct())
+                           .select_related('start_slot', 'section', 'course_offering').prefetch_related('faculty_assignments').distinct())
             slots_by_template = _slot_windows(entries)
+            counted = set()  # a combined class (same subject, several sections, one slot) counts once per person
             for entry in entries:
                 _, _, block = _window(entry, slots_by_template)
                 minutes = sum((s.end_time.hour * 60 + s.end_time.minute) - (s.start_time.hour * 60 + s.start_time.minute)
@@ -236,9 +238,13 @@ class BrowseWorkload(APIView):
                     row = totals.get(link.faculty_id)
                     if row is None:
                         continue
+                    row['sections'].add(entry.section.name)
+                    marker = (link.faculty_id, combined_classes.key(entry))
+                    if marker in counted:
+                        continue
+                    counted.add(marker)
                     row['practical' if entry.entry_type == ScheduleEntry.EntryType.PRACTICAL else 'theory'] += minutes
                     row['periods'] += entry.block_length
-                    row['sections'].add(entry.section.name)
         rows = [{'id': str(p.pk), 'name': faculty_name(p), 'employee_code': p.employee_code or '', 'department': p.department.name,
                  'theory_hours': format_hours(totals[p.pk]['theory']), 'practical_hours': format_hours(totals[p.pk]['practical']),
                  'total_hours': format_hours(totals[p.pk]['theory'] + totals[p.pk]['practical']),

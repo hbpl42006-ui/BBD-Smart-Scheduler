@@ -49,6 +49,8 @@ def data(temporary_data, settings, monkeypatch):
     from scheduling.models import Timetable
     Timetable.objects.filter(pk=d['version'].timetable_id).update(active=True)
     CourseOfferingFaculty.objects.create(course_offering=d['offering'], faculty=d['faculty'])
+    d['faculty'].initials = 'XX'  # the initial the test cells use
+    d['faculty'].save()
     client = APIClient()
     client.force_authenticate(d['admin'])
     d['client'] = client
@@ -88,6 +90,7 @@ def test_problems_and_clashes_name_the_cell_and_block_publish(data):
     second.title = 'CS-1B'
     second['C7'] = 'L/TB/XX/Lab506'
     second['D7'] = second['E7'] = None
+    second['I14'] = 'Someone Else'  # another teacher in the same room: a real room clash, not a combined class
     out = io.BytesIO()
     book.save(out)
     data['serve'](out.getvalue())
@@ -357,3 +360,106 @@ def test_sheet_publish_uses_the_same_change_notices(data, django_capture_on_comm
     assert response.status_code == 200 and response.data['faculty_notified'] == 1
     notice = TimetableChangeNotice.objects.get()
     assert notice.push_status == 'skipped' and notice.push_detail and notice.changes[0]['type'] == 'MOVED'
+
+
+def combined_sheet(data, second_cell='L/TB/XX/T-101', second_courses=(('TMP101', 'L/TB/TO', 'Trainer One'),)):
+    """CS-1A and CS-1B: Trainer One teaches TMP101 to both on Monday at 09:00 (a combined class)."""
+    other = Section.objects.create(program=data['program'], semester=data['semester'], year=1, name='CS-1B')
+    CourseOffering.objects.create(semester=data['semester'], section=other, course=data['course'],
+                                  weekly_periods=2, default_class_type='LECTURE', required_block_size=1)
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    add_tab(book, 'CS-1A', {'C7': 'L/TB/XX/T-101'}, [('TMP101', 'L/TB/TO', 'Trainer One')])
+    add_tab(book, 'CS-1B', {'C7': second_cell}, list(second_courses))
+    out = io.BytesIO()
+    book.save(out)
+    data['serve'](out.getvalue())
+
+
+@pytest.mark.django_db
+def test_combined_class_is_allowed_and_counted_once(data, django_capture_on_commit_callbacks):
+    from scheduling.faculty_book import build_faculty_book
+    combined_sheet(data)
+    body = data['client'].post(URL).data
+    assert body['clashes'] == [] and body['problems'] == [] and body['can_publish']
+    assert [(c['faculty'], c['sections']) for c in body['combined_classes']] == [('Trainer One', ['CS-1A', 'CS-1B'])]
+    with django_capture_on_commit_callbacks(execute=True):
+        assert data['client'].post(f"{URL}{body['version_id']}/publish/").status_code == 200
+    draft = TimetableVersion.objects.get(pk=body['version_id'])
+    info = {}
+    build_faculty_book(Section.objects.all(), version=draft, info=info, only=[data['faculty'].pk])
+    page = info['models'][data['faculty'].pk]
+    monday = [item for cell in page['rows'][0]['cells'] for item in cell['items']]
+    assert len(monday) == 1 and monday[0]['section'] == 'CS-1A, CS-1B' and monday[0]['combined']
+    assert page['totals']['total'] == '1'  # one hour, not two
+    report = data['client'].get('/api/reports/faculty-workload/', {'version': str(draft.pk), 'faculty': str(data['faculty'].pk)}).json()
+    row = next(item for item in report if item['faculty_id'] == str(data['faculty'].pk))
+    assert row['total_scheduled_periods'] == 1
+
+
+@pytest.mark.django_db
+def test_same_faculty_other_subject_same_slot_is_still_a_clash(data):
+    """TMP101 in CS-1A and TMP102 (a different subject) in CS-1B at the same time: blocked."""
+    combined_sheet(data, second_cell='P/TB/XX/T-101',
+                   second_courses=(('TMP101', 'L/TB/TO', 'Trainer One'), ('TMP102', 'P/TB/TO', 'Trainer One')))
+    other = Section.objects.get(name='CS-1B')
+    second = __import__('academics.models', fromlist=['Course']).Course.objects.create(code='TMP102', name='Lab course', short_code='TL', credit=1)
+    CourseOffering.objects.create(semester=data['semester'], section=other, course=second, weekly_periods=2,
+                                  default_class_type='PRACTICAL', required_block_size=2)
+    body = data['client'].post(URL).data
+    kinds = {c['type'] for c in body['clashes']}
+    assert 'faculty' in kinds and body['combined_classes'] == [] and not body['can_publish']
+
+
+@pytest.mark.django_db
+def test_initial_not_in_faculty_table_is_shown_and_nobody_is_picked(data):
+    data['serve'](workbook({'C7': 'L/TB/ZQX/T-101'}))
+    body = data['client'].post(URL).data
+    assert [p['message'] for p in body['problems']] == ['initial not found: ZQX'] and not body['can_publish']
+    assert body['unknown_initials'] == [{'initial': 'ZQX', 'cells': 1, 'examples': ['CS-1A!C7']}]
+    entry = ScheduleEntry.objects.get(version_id=body['version_id'])
+    assert entry.faculty_assignments.count() == 0  # the course list's faculty is NOT used for this cell
+
+
+@pytest.mark.django_db
+def test_known_initials_and_several_initials(data):
+    from faculty.models import Faculty
+    Faculty.objects.create(name='Second Teacher', employee_code='T-9', initials='ST', department=data['department'])
+    data['serve'](workbook({'C7': 'L/TB/xx+ST/T-101', 'D7': 'L/TB/XX, QQ/T-101'}))
+    body = data['client'].post(URL).data
+    assert [p['message'] for p in body['problems']] == ['initial not found: QQ']
+
+
+def test_combined_class_helper():
+    from types import SimpleNamespace
+    from scheduling.services import combined_classes
+    def entry(section, course, slot='s1'):
+        return SimpleNamespace(weekday=0, start_slot_id=slot, block_length=1, entry_type='LECTURE', section_id=section,
+                               course_offering=SimpleNamespace(course_id=course))
+    assert combined_classes.is_combined([entry('A', 'DC'), entry('B', 'DC')])
+    assert not combined_classes.is_combined([entry('A', 'DC'), entry('B', 'OS')])      # different subjects
+    assert not combined_classes.is_combined([entry('A', 'DC'), entry('A', 'DC')])      # same section twice
+    assert [len(g) for g in combined_classes.group([entry('A', 'DC'), entry('B', 'DC'), entry('C', 'OS')])] == [2, 1]
+
+
+@pytest.mark.django_db
+def test_versions_page_validation_also_allows_a_combined_class(data):
+    from scheduling.services.validation import validate_version
+    combined_sheet(data)
+    body = data['client'].post(URL).data
+    kinds = {c['type'] for c in validate_version(TimetableVersion.objects.get(pk=body['version_id']))['conflicts']}
+    assert not kinds & {'FACULTY_CLASH', 'ROOM_CLASH', 'SECTION_CLASH'}
+
+
+@pytest.mark.django_db
+def test_versions_page_validation_still_blocks_other_subject_same_slot(data):
+    from academics.models import Course
+    from scheduling.services.validation import validate_version
+    combined_sheet(data, second_cell='P/TB/XX/T-101',
+                   second_courses=(('TMP101', 'L/TB/TO', 'Trainer One'), ('TMP102', 'P/TB/TO', 'Trainer One')))
+    second = Course.objects.create(code='TMP102', name='Lab course', short_code='TL', credit=1)
+    CourseOffering.objects.create(semester=data['semester'], section=Section.objects.get(name='CS-1B'), course=second,
+                                  weekly_periods=2, default_class_type='PRACTICAL', required_block_size=2)
+    body = data['client'].post(URL).data
+    kinds = {c['type'] for c in validate_version(TimetableVersion.objects.get(pk=body['version_id']))['conflicts']}
+    assert 'FACULTY_CLASH' in kinds

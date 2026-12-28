@@ -35,6 +35,14 @@ test('same course in the same period for two sections is one combined class', ()
   expect(roomLabel(first)).toBe('406, 407');
 });
 
+test('a combined class sent by the server as one item lists every section and room', () => {
+  const combined: Page = { ...page, rows: [{ ...page.rows[0], cells: [
+    { slot_index: 0, span: 1, kind: 'class', items: [item('CSAI 2A, CSAI 2B', 'NCS4402', '406, 407')] }] }] };
+  const [first] = classesForDay(combined, 0);
+  expect(first.sections).toEqual(['CSAI-2A', 'CSAI-2B']);
+  expect(roomLabel(first)).toBe('406, 407');
+});
+
 test('a two period practical is one lab block, and online classes show "Online" instead of a room', () => {
   const [, lab, online] = classesForDay(page, 0);
   expect(lab.type === 'Practical' && lab.labRoom && lab.span === 2).toBe(true);

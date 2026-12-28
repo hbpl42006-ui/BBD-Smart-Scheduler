@@ -12,6 +12,7 @@ from academics.models import Semester
 from common.models import TimeSlot
 from faculty.models import Faculty
 from faculty.workload import slot_duration_minutes
+from scheduling.services import combined_classes
 from scheduling.models import ScheduleEntry, TimetableVersion
 
 from common.timefmt import fmt_range, fmt_time, generated_stamp, short_range
@@ -51,12 +52,22 @@ def _label(entry):
     return [f'{prefix}/{_subject(entry.course_offering)}', f'{entry.section.name} | {_room(entry)}']
 
 
+def _sections(group):
+    return ', '.join(sorted({entry.section.name for entry in group}))
+
+
+def _rooms(group):
+    return ', '.join(sorted({_room(entry) for entry in group}))
+
+
 def totals(entries, slots):
-    """(theory minutes, practical minutes, set of weekdays with a class) for one faculty's classes."""
+    """(theory minutes, practical minutes, set of weekdays with a class) for one faculty's classes.
+
+    A combined class (same subject to several sections in one slot) counts once."""
     index_by_slot = {slot.pk: index for index, slot in enumerate(slots)}
     theory = practical = 0
     busy = set()
-    for entry in entries:
+    for entry in (group[0] for group in combined_classes.group(entries)):
         index = index_by_slot.get(entry.start_slot_id)
         if index is None:
             continue
@@ -80,11 +91,13 @@ def build_page_model(faculty, department, semester, slots, entries, footer='', v
     free day and signatures on screen, in the PDF and in the email attachment cannot disagree."""
     index_by_slot = {slot.pk: index for index, slot in enumerate(slots)}
     theory, practical, busy_days = totals(entries, slots)
+    groups = combined_classes.group(entries)  # a combined class is one item, with all its sections
     cells = defaultdict(list)
-    for entry in entries:
+    for group in groups:
+        entry = group[0]
         index = index_by_slot.get(entry.start_slot_id)
         if index is not None:
-            cells[(entry.weekday, index)].append((entry, entry.block_length))
+            cells[(entry.weekday, index)].append((group, entry.block_length))
 
     rows = []
     for day, day_label in enumerate(DAYS):
@@ -100,18 +113,20 @@ def build_page_model(faculty, department, semester, slots, entries, footer='', v
             span = min(max((block for _, block in items), default=1), len(slots) - index)
             covered_until = index + span
             row_cells.append({'slot_index': index, 'span': span, 'kind': 'class' if items else 'empty', 'items': [
-                {'marker': _label(entry)[0], 'detail': _label(entry)[1], 'section': entry.section.name, 'room': _room(entry),
-                 'code': entry.course_offering.course.code, 'subject': entry.course_offering.course.name,
-                 'type': 'Practical' if _practical(entry) else 'Theory', 'periods': entry.block_length}
-                for entry, _ in items]})
+                {'marker': _label(group[0])[0], 'detail': f'{_sections(group)} | {_rooms(group)}', 'section': _sections(group),
+                 'room': _rooms(group), 'code': group[0].course_offering.course.code, 'subject': group[0].course_offering.course.name,
+                 'type': 'Practical' if _practical(group[0]) else 'Theory', 'periods': group[0].block_length,
+                 'combined': len(group) > 1}
+                for group, _ in items]})
         rows.append({'day': day_label, 'day_full': DAYS_FULL[day], 'free': free, 'cells': row_cells})
 
     subjects = {}
-    for entry in entries:
+    for group in groups:
+        entry = group[0]
         course = entry.course_offering.course
         item = subjects.setdefault((course.code, _practical(entry)), {
             'code': course.code, 'name': course.name, 'kind': 'Practical' if _practical(entry) else 'Theory', 'sections': set(), 'minutes': 0})
-        item['sections'].add(entry.section.name)
+        item['sections'].update(member.section.name for member in group)
         start = index_by_slot.get(entry.start_slot_id)
         if start is not None:
             item['minutes'] += sum(slot_duration_minutes(s) for s in slots[start:start + entry.block_length] if not s.is_break)

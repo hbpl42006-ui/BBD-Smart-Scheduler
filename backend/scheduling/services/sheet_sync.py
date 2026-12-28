@@ -23,7 +23,7 @@ from faculty.models import CourseOfferingFaculty
 from rooms.models import Room
 from scheduling.models import (ScheduleEntry, ScheduleEntryFaculty, TemporarySchedulePlan,
                                TimetableSourceReservation, TimetableVersion)
-from scheduling.services import faculty_mail
+from scheduling.services import combined_classes, faculty_mail
 from scheduling.services.audit import record
 from scheduling.training_schedules import room_key
 from common.timefmt import academic_now, fmt_time
@@ -149,9 +149,11 @@ def parse_workbook(workbook, years):
                                     'course_code': _course_code(table, '', text)})
                     continue
                 kind = parts[0]
+                initials = ''
                 if kind in ('L', 'P'):
                     entry_type = 'LECTURE' if kind == 'L' else 'PRACTICAL'
                     label = parts[1]
+                    initials = parts[2] if len(parts) > 2 else ''  # the faculty initial(s) written in the cell
                     room = parts[3] if len(parts) > 3 else ''
                 else:
                     entry_type, label, room = 'OTHER', kind, parts[2] if len(parts) > 2 else ''
@@ -161,14 +163,28 @@ def parse_workbook(workbook, years):
                     if index + 1 < len(PERIOD_COLS):
                         skip.add(PERIOD_COLS[index + 1])
                 online = not room and year == 4 and not section.startswith('MTCSAI')
-                entries.append({**entry, 'entry_type': entry_type, 'block_length': block,
+                entries.append({**entry, 'entry_type': entry_type, 'block_length': block, 'initials': initials,
                                 'course_code': _course_code(table, kind, label), 'room_code': room or None,
                                 'delivery_mode': 'ONLINE' if online else 'OFFLINE'})
     return entries, weekly_off, read
 
 
-def clash_report(version, cells=None):
-    """Room, faculty and section clashes of a version; `cells` maps entry id to "sheet!cell"."""
+def _shares_a_teacher(rows):
+    """True when every entry has one faculty member (or the same external trainer) in common."""
+    common = None
+    for entry in rows:
+        people = {link.faculty_id for link in entry.faculty_assignments.all()}
+        if entry.external_trainer:
+            people.add(f'external:{entry.external_trainer}')
+        common = people if common is None else common & people
+    return bool(common)
+
+
+def clash_report(version, cells=None, combined=None):
+    """Room, faculty and section clashes of a version; `cells` maps entry id to "sheet!cell".
+
+    A combined class (same faculty, same subject, different sections, same slot) is not a clash, and neither is the
+    shared room of that class. Those are appended to `combined` (when a list is given) so the screen can show them."""
     cells = cells or {}
     used = defaultdict(list)
     query = ScheduleEntry.objects.filter(version=version).select_related(
@@ -182,17 +198,28 @@ def clash_report(version, cells=None):
                 used[('room', key, key) + when].append(entry)
             for link in entry.faculty_assignments.all():
                 used[('faculty', link.faculty_id, link.faculty.name) + when].append(entry)
-    found = {}
+    found, together = {}, {}
     for (kind, _, name, weekday, _order), rows in used.items():
         if len(rows) < 2:
             continue
         ids = tuple(sorted(str(entry.pk) for entry in rows))
+        if kind in ('faculty', 'room') and combined_classes.is_combined(rows) and (kind == 'faculty' or _shares_a_teacher(rows)):
+            if kind == 'faculty':
+                first = rows[0]
+                together.setdefault((name, ids), {
+                    'faculty': name, 'day': DAY_NAMES[weekday], 'time': fmt_time(first.start_slot.start_time),
+                    'subject': f'{first.course_offering.course.code} {first.course_offering.course.name}',
+                    'sections': sorted(entry.section.name for entry in rows),
+                    'cells': [cells.get(entry.pk, '') for entry in rows]})
+            continue
         found.setdefault((kind, name, ids), {
             'type': kind, 'name': name, 'day': DAY_NAMES[weekday],
             'classes': [{'section': e.section.name, 'cell': cells.get(e.pk, ''),
                          'subject': f'{e.course_offering.course.code} {e.course_offering.course.name}',
                          'time': fmt_time(e.start_slot.start_time),
                          'faculty_source': 'Google Sheet' if cells else 'database'} for e in rows]})
+    if combined is not None:
+        combined.extend(together.values())
     return list(found.values())
 
 
@@ -328,6 +355,20 @@ class FacultyIndex:
         return ''
 
 
+def initial_tokens(text):
+    """'AB', 'AB+CD' or 'AB, CD' -> ['AB', 'CD'] (upper case)."""
+    return [token.upper() for token in re.split(r'[,+&\s]+', str(text or '').strip()) if token]
+
+
+def known_initials():
+    return {str(person.initials).strip().upper() for person in Faculty.objects.exclude(initials='').exclude(initials__isnull=True)}
+
+
+def missing_initials(text, known):
+    """Initials in a cell that no Faculty record has (a configured external trainer is fine)."""
+    return [token for token in initial_tokens(text) if token not in known and not external_label(token)]
+
+
 def backup_database(label):
     """Copy the SQLite database file before a data change; returns the path of the copy."""
     config = settings.DATABASES['default']
@@ -400,7 +441,8 @@ def sync(user):
     lists = course_lists(workbook, set(sections))
     people = FacultyIndex()
     roles = {(link.course_offering_id, link.faculty_id): link.role for links in faculty.values() for link in links}
-    unmatched, external = {}, {}
+    unmatched, external, unknown_initials = {}, {}, {}
+    initials_in_table = known_initials()
     slots = {t.order: t for t in TimeSlot.objects.filter(
         template_id=live.entries.values_list('start_slot__template_id', flat=True).first())}
     problems = [{'sheet': '', 'cell': '', 'value': '', 'message': f'No sheet found for section {name}.'}
@@ -444,6 +486,13 @@ def sync(user):
                 start_slot=slot, block_length=item['block_length'], room=room,
                 entry_type=item['entry_type'], delivery_mode=item['delivery_mode'])
             cells[entry.pk] = f"{item['sheet']}!{item['cell']}"
+            missing = missing_initials(item.get('initials'), initials_in_table)
+            if missing:
+                # Never fall back to the course list's faculty (often the theory teacher) for this cell.
+                for token in missing:
+                    problem(item, f'initial not found: {token}')
+                    unknown_initials.setdefault(token, []).append(f"{item['sheet']}!{item['cell']}")
+                continue
             name = lists.get(item['section'], {}).get(offering.course.code, '')
             status, person = people.find(name)
             if status == 'ok':
@@ -457,7 +506,8 @@ def sync(user):
                 problem(item, f'Faculty "{name}" matches more than one person in the Faculty table.')
             elif status == 'unknown':
                 unmatched.setdefault(name, []).append(f"{item['sheet']}!{item['cell']}")
-        clashes = clash_report(draft, cells)
+        combined = []
+        clashes = clash_report(draft, cells, combined)
         mismatches, to_apply = offering_mismatches(lists, sections, offerings, faculty, people)
         draft.notes = json.dumps({'source': SOURCE, 'base': str(live.pk), 'problems': len(problems),
                                   'weekly_off': weekly_off, 'offering_faculty': to_apply})
@@ -473,6 +523,9 @@ def sync(user):
             'diff': diff_versions(live, draft), 'running_temporary_plans': ending_plans,
             'mismatches': mismatches,
             'external_trainers': [{'name': name, 'classes': count} for name, count in sorted(external.items())],
+            'combined_classes': combined,
+            'unknown_initials': [{'initial': token, 'cells': len(found), 'examples': found[:3]}
+                                 for token, found in sorted(unknown_initials.items(), key=lambda pair: (-len(pair[1]), pair[0]))],
             'unmatched_faculty': [{'name': name, 'classes': len(cells_), 'cells': cells_[:3], 'suggestion': people.suggest(name)}
                                   for name, cells_ in sorted(unmatched.items())],
             'faculty_to_email': len(faculty_mail.timetable_mail.plan(draft)[0]), 'email_configured': faculty_mail.configured(),

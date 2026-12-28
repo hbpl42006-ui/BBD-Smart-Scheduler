@@ -239,8 +239,17 @@ def validate_version(version, room_overrides=None):
         section=next((entry.section for entry in entries if str(entry.section_id)==section_id),None)
         if section:
             conflicts.append({'type':'OFFLINE_DAY_MISSING','code':'OFFLINE_DAY_MISSING','severity':'ERROR','section_id':section_id,'section':section.name,'message':f'{section.name} must have at least one physical class on its configured offline weekday.'})
+    from scheduling.services import combined_classes
+    def shares_a_teacher(grouped):
+        common=None
+        for entry in grouped:
+            people=set(entry_faculty[entry.pk])|({f'external:{entry.external_trainer}'} if entry.external_trainer else set())
+            common=people if common is None else common&people
+        return bool(common)
     for index,conflict_type,message in ((section_index,'SECTION_CLASH','Section is already scheduled in this period.'),(room_index,'ROOM_CLASH','Room is already occupied in this period.')):
         for grouped in index.values():
+            # A combined class (one teacher, same subject, several sections, one slot) shares its room: not a clash.
+            if conflict_type=='ROOM_CLASH' and combined_classes.is_combined(grouped) and shares_a_teacher(grouped): continue
             for entry in grouped:
                 for other in grouped:
                     if other.pk!=entry.pk and (conflict_type!='ROOM_CLASH' or entry.room_id):
@@ -249,6 +258,7 @@ def validate_version(version, room_overrides=None):
                             'section_id':str(entry.section_id),'weekday':entry.weekday,
                             'message':message})
     for (faculty_id,weekday,slot_id),grouped in faculty_index.items():
+        if combined_classes.is_combined(grouped): continue  # same subject to several sections at once: one class, allowed
         for entry in grouped:
             for other in grouped:
                 if other.pk!=entry.pk: conflicts.append({'type':'FACULTY_CLASH','severity':'ERROR','message':'Faculty is already assigned in this period.','faculty_id':faculty_id,'conflicting_entry_id':str(other.pk),'weekday':weekday,'slots':[slot_id]})
