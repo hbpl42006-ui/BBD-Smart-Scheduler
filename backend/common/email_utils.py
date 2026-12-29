@@ -15,8 +15,12 @@ def sender_header(default_name='BBD Smart Scheduler'):
 
 
 def reply_to_list():
-    """Return a consistent Reply-To address matching the configured sender."""
-    for candidate in (getattr(settings, 'DEFAULT_FROM_EMAIL', ''), getattr(settings, 'EMAIL_HOST_USER', '')):
+    """Return Reply-To: explicit EMAIL_REPLY_TO when set, otherwise the configured sender."""
+    for candidate in (
+        getattr(settings, 'EMAIL_REPLY_TO', ''),
+        getattr(settings, 'DEFAULT_FROM_EMAIL', ''),
+        getattr(settings, 'EMAIL_HOST_USER', ''),
+    ):
         _, address = parseaddr(candidate or '')
         if address and '@' in address:
             return [address]
