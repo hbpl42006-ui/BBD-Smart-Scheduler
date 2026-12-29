@@ -11,6 +11,7 @@ from django.db.models import F
 from django.utils import timezone
 from django.utils.html import escape
 
+from common.email_utils import reply_to_list, sender_header, wrap_html
 from faculty.models import Faculty
 from .models import Broadcast, BroadcastRecipient
 
@@ -80,8 +81,9 @@ def _message(broadcast, recipient):
     to = recipient.email
     if test_address:  # development safety: nothing reaches the real faculty
         subject, to = f'[TEST for {recipient.email}] {subject}', test_address
-    html = ''.join(f'<p>{escape(line)}</p>' if line.strip() else '' for line in broadcast.body.splitlines())
-    message = EmailMultiAlternatives(subject, broadcast.body, settings.DEFAULT_FROM_EMAIL, [to])  # one mail per person
+    html_inner = ''.join(f'<p style="margin:0 0 10px;">{escape(line)}</p>' if line.strip() else '' for line in broadcast.body.splitlines())
+    html = wrap_html(html_inner, subject)
+    message = EmailMultiAlternatives(subject, broadcast.body, sender_header(), [to], reply_to=reply_to_list())  # one mail per person
     message.attach_alternative(html, 'text/html')
     return message
 

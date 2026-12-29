@@ -7,6 +7,9 @@ from django.conf import settings
 from django.core.mail import EmailMultiAlternatives, get_connection, send_mail
 from django.db import transaction
 
+from django.utils.html import escape
+
+from common.email_utils import reply_to_list, sender_header, wrap_html
 from faculty.models import Faculty
 from scheduling.services import timetable_mail
 from scheduling.models import ScheduleEntry
@@ -39,7 +42,7 @@ def _deliver(messages, report_to=None, missing=()):
             lines += ['', 'No email address in the app:'] + list(missing)
         lines += ['', 'A wrong address can still bounce later; check the sender inbox.']
         try:
-            send_mail('Faculty timetable email report', '\\n'.join(lines), settings.DEFAULT_FROM_EMAIL, [report_to])
+            send_mail('Faculty timetable email report', '\n'.join(lines), sender_header(), [report_to])
         except Exception:
             logger.exception('Could not send the email report to %s', report_to)
 
@@ -111,19 +114,22 @@ def queue_training(plan, user):
     timings = {10: '10:00 AM - 1:00 PM', 14: '2:00 PM - 5:00 PM'}
     rows = sorted({(b.start_slot.start_time.hour, b.section.name, b.room.code if b.room_id else '-')
                    for b in plan.blocks.select_related('section', 'room', 'start_slot')})
-    schedule = '\\n'.join(f'{section} | {timings.get(hour, hour)} | Room {room}' for hour, section, room in rows)
+    schedule = '\n'.join(f'{section} | {timings.get(hour, hour)} | Room {room}' for hour, section, room in rows)
     suspended = _suspended_classes(plan)
     messages, missing = [], []
     for person in Faculty.objects.filter(active=True).order_by('name'):
         if not person.email:
             missing.append(person.name)
             continue
-        text = (f'Dear {person.name},\\n\\n{plan.title} runs from {plan.start_date:%d/%m/%Y} to '
-                f'{plan.end_date:%d/%m/%Y}.\\n\\n{schedule}')
+        text = (f'Dear {person.name},\n\n{plan.title} runs from {plan.start_date:%d/%m/%Y} to '
+                f'{plan.end_date:%d/%m/%Y}.\n\n{schedule}')
         mine = [line for _, _, line in sorted(suspended.get(person.pk, []))]
         if mine:
-            text += '\\n\\nThese regular classes of yours are suspended during the training:\\n' + '\\n'.join(mine)
-        messages.append(EmailMultiAlternatives(f'Training schedule: {plan.title}', text,
-                                               settings.DEFAULT_FROM_EMAIL, [person.email]))
+            text += '\n\nThese regular classes of yours are suspended during the training:\n' + '\n'.join(mine)
+        subject = f'Training schedule: {plan.title}'
+        html_inner = ''.join(f'<p style="margin:0 0 10px;">{escape(line)}</p>' if line else '' for line in text.splitlines())
+        msg = EmailMultiAlternatives(subject, text, sender_header(), [person.email], reply_to=reply_to_list())
+        msg.attach_alternative(wrap_html(html_inner, subject), 'text/html')
+        messages.append(msg)
     transaction.on_commit(lambda: _start(messages, user.email, missing))
     return len(messages)

@@ -8,7 +8,6 @@ import logging
 import re
 import threading
 import time
-from email.utils import formataddr, parseaddr
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -18,6 +17,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 from django.utils.html import escape
 
+from common.email_utils import reply_to_list, sender_header, wrap_html
 from academics.models import Section
 from faculty.models import Faculty
 from scheduling.faculty_book import DAYS_FULL, build_faculty_book
@@ -53,8 +53,7 @@ def _address(value):
 
 
 def _sender():
-    name, address = parseaddr(settings.DEFAULT_FROM_EMAIL)
-    return formataddr(('BBD Smart Scheduler', address or settings.DEFAULT_FROM_EMAIL))
+    return sender_header()
 
 
 def file_name(person, version):
@@ -100,12 +99,13 @@ def compose(version, person, pdf, summary, changes=None):
                   'Your own timetable is attached as a PDF.']
     lines += ['', 'If anything needs correction, please contact the Timetable Coordinator.', '', 'BBD Smart Scheduler']
     text = '\n'.join(lines)
-    html = ''.join(f'<p>{escape(line)}</p>' if line else '' for line in lines)
+    html_inner = ''.join(f'<p style="margin:0 0 10px;">{escape(line)}</p>' if line else '' for line in lines)
     subject, to = subject_for(version), [person.email]
     redirect = settings.EMAIL_TEST_RECIPIENT
     if redirect:
         subject, to = f'[TEST for {person.name}] {subject}', [redirect]
-    message = EmailMultiAlternatives(subject, text, _sender(), to)  # exactly one recipient, no cc or bcc
+    html = wrap_html(html_inner, subject)
+    message = EmailMultiAlternatives(subject, text, _sender(), to, reply_to=reply_to_list())  # exactly one recipient, no cc or bcc
     message.attach_alternative(html, 'text/html')
     if pdf is not None:
         message.attach(file_name(person, version), pdf, 'application/pdf')

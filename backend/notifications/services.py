@@ -4,6 +4,7 @@ from django.template.defaultfilters import escape
 from django.utils import timezone
 from .models import Notification,NotificationDelivery,NotificationPreference
 import json,re,urllib.request,urllib.error
+from common.email_utils import reply_to_list, sender_header, wrap_html
 from common.timefmt import localize
 
 def sanitize_provider_error(value):
@@ -19,8 +20,15 @@ def send_delivery(delivery):
     try:
         n=delivery.notification; url=f"{getattr(settings,'FRONTEND_URL','http://localhost:3000')}{n.action_url}"
         text=f'{n.title}\n\n{n.message}\n\nView in BBD Smart Scheduler: {url}'
-        html=f'<h2>Babu Banarasi Das University</h2><h3>{escape(n.title)}</h3><p>{escape(n.message).replace(chr(10),"<br>")}</p><p><a href="{escape(url)}">View in BBD Smart Scheduler</a></p><p>This is an automated notification from BBD Smart Scheduler.</p>'
-        msg=EmailMultiAlternatives(n.title,text,settings.DEFAULT_FROM_EMAIL,[delivery.recipient_address]);msg.attach_alternative(html,'text/html')
+        html_inner = (
+            f'<h2 style="margin:0 0 8px;">Babu Banarasi Das University</h2>'
+            f'<h3 style="margin:0 0 12px;">{escape(n.title)}</h3>'
+            f'<p style="margin:0 0 12px;">{escape(n.message).replace(chr(10),"<br>")}</p>'
+            f'<p style="margin:0 0 12px;"><a href="{escape(url)}">View in BBD Smart Scheduler</a></p>'
+        )
+        html = wrap_html(html_inner, n.title)
+        msg = EmailMultiAlternatives(n.title, text, sender_header(), [delivery.recipient_address], reply_to=reply_to_list())
+        msg.attach_alternative(html, 'text/html')
         # Open a fresh Django-managed backend connection for every delivery.
         # This avoids reusing a closed SMTP connection between callbacks/retries.
         with get_connection(fail_silently=False) as connection:
